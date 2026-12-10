@@ -1,0 +1,728 @@
+from contextlib import contextmanager
+import ctypes
+from datetime import datetime
+import os
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
+import mysql.connector
+import psutil
+from mysql.connector import Error
+from config import DBConfig
+
+
+class DatabaseManager:
+    """Manages MySQL connections, schema initialization, and alert queries."""
+
+    def __init__(self, config: Optional[DBConfig] = None) -> None:
+        self.config = config or DBConfig()
+
+    def _connect(self, include_db: bool = True):
+        kwargs: Dict[str, Any] = {
+            "host": self.config.host,
+            "port": self.config.port,
+            "user": self.config.user,
+            "password": self.config.password,
+            "connection_timeout": 5,
+        }
+        if include_db:
+            kwargs["database"] = self.config.database
+        return mysql.connector.connect(**kwargs)
+
+    @contextmanager
+    def cursor(self, dictionary: bool = True):
+        conn = self._connect(include_db=True)
+        try:
+            cur = conn.cursor(dictionary=dictionary)
+            yield cur
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+            conn.close()
+
+    def test_connection(self) -> Tuple[bool, str]:
+        try:
+            conn = self._connect(include_db=True)
+            conn.close()
+            return True, "Connected to Database"
+        except Error as exc:
+            return False, f"Disconnected: {exc.msg}"
+
+    def initialize_schema_and_seed(self) -> None:
+        """Create database, tables, and seed initial data if empty."""
+        conn = self._connect(include_db=False)
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{self.config.database}` "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+            conn.commit()
+            cur.close()
+        finally:
+            conn.close()
+
+        with self.cursor(dictionary=False) as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS applications (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    name VARCHAR(100) NOT NULL UNIQUE,
+                    status ENUM('Running', 'Stopped', 'Error') NOT NULL DEFAULT 'Running',
+                    last_heartbeat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    process_match VARCHAR(255) NULL
+                )
+                """
+            )
+            cur.execute("SHOW COLUMNS FROM applications LIKE 'process_match'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE applications ADD COLUMN process_match VARCHAR(255) NULL")
+            for col, col_def in [
+                ("launch_cmd", "VARCHAR(500) NULL"),
+                ("working_dir", "VARCHAR(500) NULL"),
+                ("pid", "INT NULL"),
+            ]:
+                cur.execute(f"SHOW COLUMNS FROM applications LIKE '{col}'")
+                if not cur.fetchone():
+                    cur.execute(f"ALTER TABLE applications ADD COLUMN {col} {col_def}")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cameras (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    name VARCHAR(100) NOT NULL UNIQUE,
+                    stream_url VARCHAR(255) NOT NULL,
+                    is_active TINYINT(1) NOT NULL DEFAULT 1
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    timestamp DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    application_id INT NOT NULL,
+                    camera_id INT NOT NULL,
+                    alert_type VARCHAR(50) NOT NULL,
+                    details VARCHAR(255) NOT NULL,
+                    status ENUM('Active', 'Acknowledged', 'Resolved') NOT NULL DEFAULT 'Active',
+                    snapshot_path VARCHAR(255) NULL,
+                    snapshot_blob LONGBLOB NULL,
+                    video_stream_url VARCHAR(255) NULL,
+                    FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE CASCADE,
+                    FOREIGN KEY (camera_id) REFERENCES cameras(id) ON DELETE CASCADE
+                )
+                """
+            )
+            cur.execute("ALTER TABLE alerts MODIFY alert_type VARCHAR(50) NOT NULL")
+            cur.execute("SHOW COLUMNS FROM alerts LIKE 'snapshot_blob'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE alerts ADD COLUMN snapshot_blob LONGBLOB NULL AFTER snapshot_path")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sync_state (
+                    source_name VARCHAR(100) PRIMARY KEY,
+                    last_id INT NOT NULL DEFAULT 0
+                )
+                """
+            )
+
+        self._seed_if_empty()
+
+    def _seed_if_empty(self) -> None:
+        with self.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM applications")
+            if cur.fetchone()["cnt"] == 0:
+                cur.executemany(
+                    "INSERT INTO applications (name, status) VALUES (%s, %s)",
+                    [
+                        ("Restricted Area Detection", "Running"),
+                        ("Crowd Detection", "Running"),
+                    ],
+                )
+
+            cur.execute("SELECT COUNT(*) AS cnt FROM cameras")
+            if cur.fetchone()["cnt"] == 0:
+                cur.executemany(
+                    "INSERT INTO cameras (name, stream_url, is_active) VALUES (%s, %s, %s)",
+                    [
+                        ("Camera 1", "rtsp://localhost:8554/cam1", 1),
+                        ("Camera 2", "rtsp://localhost:8554/cam2", 1),
+                        ("Camera 3", "rtsp://localhost:8554/cam3", 1),
+                        ("Camera 4", "rtsp://localhost:8554/cam4", 1),
+                    ],
+                )
+
+            cur.execute("SELECT COUNT(*) AS cnt FROM alerts")
+            if cur.fetchone()["cnt"] == 0:
+                cur.execute("SELECT id, name FROM applications")
+                apps = {row["name"]: row["id"] for row in cur.fetchall()}
+                cur.execute("SELECT id, name FROM cameras")
+                cams = {row["name"]: row["id"] for row in cur.fetchall()}
+
+                seed_alerts = [
+                    (
+                        datetime(2026, 4, 12, 10, 14, 32),
+                        apps["Restricted Area Detection"],
+                        cams["Camera 1"],
+                        "Intrusion",
+                        "Person detected in Restricted Area (Camera 1)",
+                        "Active",
+                        None,
+                        "rtsp://localhost:8554/cam1",
+                    ),
+                    (
+                        datetime(2026, 4, 12, 10, 13, 50),
+                        apps["Restricted Area Detection"],
+                        cams["Camera 3"],
+                        "Fence Breach",
+                        "Object crossed the boundary (Camera 3)",
+                        "Active",
+                        None,
+                        "rtsp://localhost:8554/cam3",
+                    ),
+                    (
+                        datetime(2026, 4, 12, 10, 12, 20),
+                        apps["Crowd Detection"],
+                        cams["Camera 2"],
+                        "High Crowd",
+                        "Crowd density exceeded 80% (Camera 2)",
+                        "Acknowledged",
+                        None,
+                        "rtsp://localhost:8554/cam2",
+                    ),
+                    (
+                        datetime(2026, 4, 12, 9, 58, 12),
+                        apps["Restricted Area Detection"],
+                        cams["Camera 1"],
+                        "Normal",
+                        "Area Clear (Camera 1)",
+                        "Resolved",
+                        None,
+                        "rtsp://localhost:8554/cam1",
+                    ),
+                    (
+                        datetime(2026, 4, 12, 9, 45, 17),
+                        apps["Crowd Detection"],
+                        cams["Camera 2"],
+                        "Normal",
+                        "Crowd back to normal (Camera 2)",
+                        "Resolved",
+                        None,
+                        "rtsp://localhost:8554/cam2",
+                    ),
+                ]
+                cur.executemany(
+                    """
+                    INSERT INTO alerts
+                    (timestamp, application_id, camera_id, alert_type, details, status, snapshot_path, video_stream_url)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    seed_alerts,
+                )
+
+    def get_kpis(self) -> Dict[str, int]:
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_alerts,
+                    SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_alerts,
+                    SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) AS resolved_alerts,
+                    SUM(CASE WHEN status IN ('Active', 'Acknowledged') THEN 1 ELSE 0 END) AS pending_alerts
+                FROM alerts
+                """
+            )
+            row = cur.fetchone() or {}
+            return {
+                "active": int(row.get("active_alerts") or 0),
+                "total": int(row.get("total_alerts") or 0),
+                "resolved": int(row.get("resolved_alerts") or 0),
+                "pending": int(row.get("pending_alerts") or 0),
+            }
+
+    def get_alerts(
+        self,
+        limit: Optional[int] = None,
+        status_filter: Optional[str] = None,
+        type_filter: Optional[str] = None,
+        search_text: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        query = """
+            SELECT
+                a.id,
+                a.timestamp,
+                app.name AS application,
+                cam.name AS camera,
+                a.alert_type,
+                a.details,
+                a.status,
+                a.snapshot_path,
+                a.video_stream_url
+            FROM alerts a
+            JOIN applications app ON a.application_id = app.id
+            JOIN cameras cam ON a.camera_id = cam.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if status_filter and status_filter != "All":
+            query += " AND a.status = %s"
+            params.append(status_filter)
+        if type_filter and type_filter != "All":
+            query += " AND a.alert_type = %s"
+            params.append(type_filter)
+        if search_text:
+            query += " AND (a.details LIKE %s OR app.name LIKE %s OR cam.name LIKE %s)"
+            like = f"%{search_text}%"
+            params.extend([like, like, like])
+
+        query += " ORDER BY a.timestamp DESC, a.id DESC"
+        if limit is not None:
+            query += " LIMIT %s"
+            params.append(limit)
+
+        with self.cursor() as cur:
+            cur.execute(query, params)
+            return cur.fetchall()
+
+    def get_alert_analytics(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Return alert counts grouped by camera and by alert_type."""
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                SELECT cam.name AS label, COUNT(*) AS cnt
+                FROM alerts a
+                JOIN cameras cam ON a.camera_id = cam.id
+                GROUP BY cam.name
+                ORDER BY cnt DESC
+                LIMIT 6
+                """
+            )
+            by_camera = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT alert_type AS label, COUNT(*) AS cnt
+                FROM alerts
+                GROUP BY alert_type
+                ORDER BY cnt DESC
+                LIMIT 6
+                """
+            )
+            by_type = cur.fetchall()
+
+        return {"by_camera": by_camera, "by_type": by_type}
+
+    def get_applications(self) -> List[Dict[str, Any]]:
+        with self.cursor() as cur:
+            cur.execute(
+                "SELECT id, name, status, last_heartbeat, launch_cmd FROM applications ORDER BY id"
+            )
+            return cur.fetchall()
+
+    def get_camera_count(self) -> int:
+        with self.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM cameras WHERE is_active = 1")
+            return int(cur.fetchone()["cnt"])
+
+    def get_latest_active_alert(self) -> Optional[Dict[str, Any]]:
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    a.id, a.timestamp, app.name AS application, cam.name AS camera,
+                    a.alert_type, a.details, a.status, a.snapshot_path, a.snapshot_blob, a.video_stream_url
+                FROM alerts a
+                JOIN applications app ON a.application_id = app.id
+                JOIN cameras cam ON a.camera_id = cam.id
+                WHERE a.status = 'Active'
+                ORDER BY a.timestamp DESC, a.id DESC
+                LIMIT 1
+                """
+            )
+            return cur.fetchone()
+
+    def update_alert_status(self, alert_id: int, new_status: str) -> None:
+        with self.cursor() as cur:
+            cur.execute("UPDATE alerts SET status = %s WHERE id = %s", (new_status, alert_id))
+
+    def mark_all_alerts_read(self) -> int:
+        with self.cursor() as cur:
+            cur.execute("UPDATE alerts SET status = 'Acknowledged' WHERE status = 'Active'")
+            return cur.rowcount
+
+    def cleanup_old_alerts(self) -> int:
+        """Delete alerts older than retention_hours (default 24h)."""
+        hours = self.config.retention_hours
+        if hours <= 0:
+            return 0
+        with self.cursor() as cur:
+            cur.execute(
+                "DELETE FROM alerts WHERE timestamp < NOW() - INTERVAL %s HOUR",
+                (hours,),
+            )
+            return cur.rowcount
+
+    def update_application_statuses(self) -> None:
+        """Check local running processes against applications.process_match."""
+        with self.cursor() as cur:
+            cur.execute("SELECT id, process_match FROM applications WHERE process_match IS NOT NULL AND process_match != ''")
+            apps = cur.fetchall()
+
+        if not apps:
+            return
+
+        running_names = set()
+        for proc in psutil.process_iter(["name"]):
+            try:
+                name = proc.info.get("name")
+                if name:
+                    running_names.add(name.lower())
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+
+        with self.cursor() as cur:
+            for app in apps:
+                needle = app["process_match"].strip().lower()
+                is_running = any(needle in n for n in running_names)
+                if is_running:
+                    cur.execute(
+                        "UPDATE applications SET status = 'Running', last_heartbeat = NOW() WHERE id = %s",
+                        (app["id"],),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE applications SET status = 'Stopped' WHERE id = %s",
+                        (app["id"],),
+                    )
+
+    def start_application(self, app_id: int) -> Tuple[bool, str]:
+        """Launch an application using its configured launch_cmd and working_dir."""
+        with self.cursor() as cur:
+            cur.execute("SELECT name, launch_cmd, working_dir FROM applications WHERE id = %s", (app_id,))
+            app = cur.fetchone()
+        if not app or not (app.get("launch_cmd") or "").strip():
+            return False, "No launch_cmd configured in alert_monitor.applications for this app."
+
+        cmd = app["launch_cmd"].strip()
+        cwd = (app.get("working_dir") or "").strip() or None
+        try:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE: run in background without showing on taskbar
+            proc = subprocess.Popen(cmd, cwd=cwd, shell=True, startupinfo=si)
+            with self.cursor() as cur:
+                cur.execute(
+                    "UPDATE applications SET status = 'Running', pid = %s, last_heartbeat = NOW() WHERE id = %s",
+                    (proc.pid, app_id),
+                )
+            return True, f"Started {app['name']} (PID {proc.pid})"
+        except Exception as exc:
+            return False, f"Failed to start {app['name']}: {exc}"
+
+    def stop_application(self, app_id: int) -> Tuple[bool, str]:
+        """Stop an application by pid or process_match."""
+        with self.cursor() as cur:
+            cur.execute("SELECT name, pid, process_match FROM applications WHERE id = %s", (app_id,))
+            app = cur.fetchone()
+        if not app:
+            return False, "Application not found."
+
+        killed = 0
+        pid = app.get("pid")
+        needle = (app.get("process_match") or "").strip().lower()
+
+        for proc in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
+            try:
+                if pid and proc.info["pid"] == pid:
+                    proc.terminate()
+                    killed += 1
+                    continue
+                if needle:
+                    parts = [
+                        proc.info.get("name") or "",
+                        proc.info.get("exe") or "",
+                        " ".join(proc.info.get("cmdline") or []),
+                    ]
+                    if needle in " ".join(parts).lower():
+                        proc.terminate()
+                        killed += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+
+        with self.cursor() as cur:
+            cur.execute("UPDATE applications SET status = 'Stopped', pid = NULL WHERE id = %s", (app_id,))
+        return True, f"Stopped {app['name']} ({killed} process(es) terminated)"
+
+    def focus_application(self, app_id: int) -> Tuple[bool, str]:
+        """Restore and bring an application's window to the foreground."""
+        with self.cursor() as cur:
+            cur.execute("SELECT name, pid, process_match FROM applications WHERE id = %s", (app_id,))
+            app = cur.fetchone()
+        if not app:
+            return False, "Application not found."
+
+        target_pids = set()
+        if app.get("pid"):
+            target_pids.add(int(app["pid"]))
+        needle = (app.get("process_match") or "").strip().lower()
+        if needle:
+            for proc in psutil.process_iter(["pid", "name"]):
+                try:
+                    if needle in (proc.info.get("name") or "").lower():
+                        target_pids.add(proc.info["pid"])
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+
+        if not target_pids:
+            return False, f"{app['name']} is not running."
+
+        user32 = ctypes.windll.user32
+        found_hwnd = []
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        def _enum_cb(hwnd, _lparam):
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in target_pids and user32.GetWindowTextLengthW(hwnd) > 0:
+                found_hwnd.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(_enum_cb, 0)
+        if found_hwnd:
+            hwnd = found_hwnd[0]
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return True, f"Focused {app['name']}"
+        return False, f"No window found for {app['name']}."
+
+    def get_fire_threshold(self) -> int:
+        """Read active fire detection threshold (0-100) from talabira_fire_and_smoke_detection.model_config."""
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database="talabira_fire_and_smoke_detection",
+                connection_timeout=5,
+            )
+            cur = conn.cursor(dictionary=True)
+            cur.execute("SELECT threshold FROM model_config WHERE is_active = 1 ORDER BY id LIMIT 1")
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if row and row.get("threshold") is not None:
+                return int(round(float(row["threshold"]) * 100))
+        except Error:
+            pass
+        return 85
+
+    def update_fire_threshold(self, pct: int) -> Tuple[bool, str]:
+        """Update active fire detection threshold in talabira_fire_and_smoke_detection.model_config."""
+        val = round(pct / 100.0, 2)
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database="talabira_fire_and_smoke_detection",
+                connection_timeout=5,
+            )
+            cur = conn.cursor()
+            cur.execute("UPDATE model_config SET threshold = %s WHERE is_active = 1", (val,))
+            conn.commit()
+            cur.close()
+            conn.close()
+            return True, f"Updated Fire & Smoke Detection threshold to {pct}% ({val})"
+        except Error as exc:
+            return False, f"Failed to update model_config: {exc.msg}"
+
+    def get_telegram_config(self) -> Tuple[str, str]:
+        """Read telegram_id and chat_id from talabira_fire_and_smoke_detection.model_config."""
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database="talabira_fire_and_smoke_detection",
+                connection_timeout=5,
+            )
+            cur = conn.cursor(dictionary=True)
+            for col in ("telegram_id", "chat_id"):
+                cur.execute(f"SHOW COLUMNS FROM model_config LIKE '{col}'")
+                if not cur.fetchone():
+                    cur.execute(f"ALTER TABLE model_config ADD COLUMN {col} VARCHAR(255) NULL")
+            conn.commit()
+            cur.execute("SELECT telegram_id, chat_id FROM model_config WHERE is_active = 1 ORDER BY id LIMIT 1")
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if row:
+                return (row.get("telegram_id") or "", row.get("chat_id") or "")
+        except Error:
+            pass
+        return ("", "")
+
+    def update_telegram_config(self, telegram_id: str, chat_id: str) -> Tuple[bool, str]:
+        """Update telegram_id and chat_id in talabira_fire_and_smoke_detection.model_config."""
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database="talabira_fire_and_smoke_detection",
+                connection_timeout=5,
+            )
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE model_config SET telegram_id = %s, chat_id = %s WHERE is_active = 1",
+                (telegram_id.strip(), chat_id.strip()),
+            )
+            conn.commit()
+            cur.close()
+            conn.close()
+            return True, "Updated Telegram ID & Chat ID in model_config."
+        except Error as exc:
+            return False, f"Failed to update Telegram config: {exc.msg}"
+
+    def sync_from_fire_smoke_db(self) -> int:
+        """Sync new detections and cameras from all configured SOURCE_DATABASES."""
+        total_inserted = 0
+        for source_db, app_name in self.config.get_source_databases():
+            total_inserted += self._sync_single_source_db(source_db, app_name)
+        return total_inserted
+
+    def _sync_single_source_db(self, source_db: str, app_name: str) -> int:
+        """Sync new detections and cameras from one source database."""
+        if not source_db:
+            return 0
+
+        try:
+            src_conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database=source_db,
+                connection_timeout=5,
+            )
+        except Error:
+            return 0
+
+        inserted = 0
+        try:
+            src_cur = src_conn.cursor(dictionary=True)
+            src_cur.execute("SELECT cameName, camUrl, status FROM camera")
+            src_cameras = src_cur.fetchall()
+
+            with self.cursor() as cur:
+                cur.execute(
+                    "INSERT IGNORE INTO applications (name, status) VALUES (%s, %s)",
+                    (app_name, "Stopped"),
+                )
+                cur.execute("SELECT id FROM applications WHERE name = %s", (app_name,))
+                app_id = cur.fetchone()["id"]
+
+                cam_map: Dict[str, Tuple[int, str]] = {}
+                for sc in src_cameras:
+                    cname = sc["cameName"]
+                    curl = sc["camUrl"]
+                    cstatus = int(sc.get("status") or 1)
+                    cur.execute(
+                        """
+                        INSERT INTO cameras (name, stream_url, is_active)
+                        VALUES (%s, %s, %s)
+                        ON DUPLICATE KEY UPDATE stream_url = VALUES(stream_url), is_active = VALUES(is_active)
+                        """,
+                        (cname, curl, cstatus),
+                    )
+                    cur.execute("SELECT id FROM cameras WHERE name = %s", (cname,))
+                    cam_map[cname] = (cur.fetchone()["id"], curl)
+
+                cur.execute("SELECT last_id FROM sync_state WHERE source_name = %s", (source_db,))
+                row = cur.fetchone()
+                if row is None:
+                    src_cur.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM detection")
+                    max_id = int(src_cur.fetchone()["max_id"])
+                    last_id = max(0, max_id - 10)
+                    cur.execute(
+                        "INSERT INTO sync_state (source_name, last_id) VALUES (%s, %s)",
+                        (source_db, last_id),
+                    )
+                else:
+                    last_id = int(row["last_id"])
+
+                src_cur.execute(
+                    """
+                    SELECT id, camloc, camera, objectname, FullDateTime, snapshot, snap_path
+                    FROM detection
+                    WHERE id > %s
+                    ORDER BY id ASC
+                    LIMIT 50
+                    """,
+                    (last_id,),
+                )
+                new_rows = src_cur.fetchall()
+
+                for d in new_rows:
+                    cam_name = d.get("camera") or "Camera 1"
+                    if cam_name not in cam_map:
+                        cur.execute(
+                            "INSERT IGNORE INTO cameras (name, stream_url, is_active) VALUES (%s, %s, 1)",
+                            (cam_name, ""),
+                        )
+                        cur.execute("SELECT id, stream_url FROM cameras WHERE name = %s", (cam_name,))
+                        c_row = cur.fetchone()
+                        cam_map[cam_name] = (c_row["id"], c_row["stream_url"])
+
+                    cam_id, stream_url = cam_map[cam_name]
+                    obj_name = (d.get("objectname") or "Fire").strip().title()
+                    camloc = d.get("camloc") or "Unknown"
+                    details = f"{obj_name} detected at {camloc} ({cam_name})"
+                    ts = d.get("FullDateTime") or datetime.now()
+
+                    snap_path = d.get("snap_path")
+                    if not snap_path and d.get("snapshot"):
+                        os.makedirs("snapshots", exist_ok=True)
+                        snap_path = os.path.join("snapshots", f"{source_db}_{d['id']}.jpg")
+                        with open(snap_path, "wb") as f:
+                            f.write(bytes(d["snapshot"]))
+
+                    cur.execute(
+                        """
+                        INSERT INTO alerts
+                        (timestamp, application_id, camera_id, alert_type, details, status, snapshot_path, snapshot_blob, video_stream_url)
+                        VALUES (%s, %s, %s, %s, %s, 'Active', %s, %s, %s)
+                        """,
+                        (
+                            ts,
+                            app_id,
+                            cam_id,
+                            obj_name,
+                            details,
+                            snap_path,
+                            None,
+                            stream_url,
+                        ),
+                    )
+                    last_id = int(d["id"])
+                    inserted += 1
+
+                if inserted > 0:
+                    cur.execute(
+                        "UPDATE sync_state SET last_id = %s WHERE source_name = %s",
+                        (last_id, source_db),
+                    )
+        finally:
+            src_cur.close()
+            src_conn.close()
+
+        return inserted

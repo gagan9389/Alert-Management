@@ -1,0 +1,375 @@
+import sys
+import winsound
+from datetime import datetime
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+from config import ALERT_POPUP_SECONDS, APP_VERSION, DBConfig, SYNC_INTERVAL_MS
+from database import DatabaseManager
+from ui.modals import AlertDetailModal, AlertPopup
+from ui.styles import APP_STYLESHEET, DARK_STYLESHEET, LIGHT_STYLESHEET
+from ui.views import AboutView, AlertsView, DashboardView, SettingsView
+
+
+class SirenThread(QThread):
+    """Plays an alternating two-tone siren in the background."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._running = True
+
+    def run(self) -> None:
+        while self._running:
+            winsound.Beep(950, 280)
+            if not self._running:
+                break
+            winsound.Beep(650, 280)
+
+    def stop(self) -> None:
+        self._running = False
+        self.wait(1000)
+
+
+class SyncWorker(QThread):
+    """Runs MySQL sync and dashboard queries off the main UI thread."""
+
+    data_ready = Signal(dict)
+
+    def __init__(self, db: DatabaseManager, parent=None) -> None:
+        super().__init__(parent)
+        self.db = db
+
+    def run(self) -> None:
+        self.db.config = DBConfig.from_env()
+        db_ok, db_msg = self.db.test_connection()
+        payload = {"db_ok": db_ok, "db_msg": db_msg}
+        if db_ok:
+            self.db.cleanup_old_alerts()
+            self.db.sync_from_fire_smoke_db()
+            self.db.update_application_statuses()
+            payload["kpis"] = self.db.get_kpis()
+            payload["recent"] = self.db.get_alerts(limit=10)
+            payload["apps"] = self.db.get_applications()
+            payload["cam_count"] = self.db.get_camera_count()
+            payload["latest_active"] = self.db.get_latest_active_alert()
+        self.data_ready.emit(payload)
+
+
+class MainWindow(QMainWindow):
+    """Main window for Alert Monitor v1.0."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(APP_VERSION)
+        self.resize(1280, 820)
+
+        self.db = DatabaseManager()
+        self.db.initialize_schema_and_seed()
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        main_layout = QHBoxLayout(root)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # Sidebar
+        sidebar = self._build_sidebar()
+        main_layout.addWidget(sidebar)
+
+        # Right content area
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+
+        self.stack = QStackedWidget()
+        self.dashboard_view = DashboardView()
+        self.alerts_view = AlertsView()
+        self.settings_view = SettingsView()
+        self.about_view = AboutView()
+
+        self.stack.addWidget(self.dashboard_view)
+        self.stack.addWidget(self.alerts_view)
+        self.stack.addWidget(self.settings_view)
+        self.stack.addWidget(self.about_view)
+        right_col.addWidget(self.stack)
+
+        main_layout.addLayout(right_col, stretch=1)
+
+        # Signals
+        self.dashboard_view.view_all_requested.connect(lambda: self._switch_page(1))
+        self.dashboard_view.view_alert_requested.connect(self._open_alert_modal)
+        self.dashboard_view.mark_as_read_requested.connect(self._on_mark_as_read)
+        self.dashboard_view.mark_all_read_requested.connect(self._on_mark_all_read)
+        self.dashboard_view.toggle_app_requested.connect(self._on_toggle_application)
+        self.dashboard_view.focus_app_requested.connect(self._on_focus_application)
+        self.alerts_view.view_alert_requested.connect(self._open_alert_modal)
+        self.alerts_view.mark_as_read_requested.connect(self._on_mark_as_read)
+        self.alerts_view.filter_changed.connect(self._refresh_alerts_view)
+
+        # Live sync timer (runs in background thread so UI never hangs)
+        self._sync_worker = None
+        self._last_notified_alert_id = None
+        self._muted_camera_events = set()
+        self._active_popup = None
+        self._siren_thread = None
+        self._sound_stop_timer = QTimer(self)
+        self._sound_stop_timer.setSingleShot(True)
+        self._sound_stop_timer.timeout.connect(self._stop_siren)
+
+        self.sync_timer = QTimer(self)
+        self.sync_timer.timeout.connect(self.refresh_all)
+        self.sync_timer.start(SYNC_INTERVAL_MS)
+
+        self._switch_page(0)
+        self.refresh_all()
+
+    def _build_sidebar(self) -> QWidget:
+        sidebar = QWidget()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(220)
+        layout = QVBoxLayout(sidebar)
+        layout.setContentsMargins(16, 24, 16, 24)
+        layout.setSpacing(8)
+
+        bell = QLabel("🔔")
+        bell.setAlignment(Qt.AlignCenter)
+        bell.setStyleSheet("font-size: 40px; color: #EF4444;")
+        layout.addWidget(bell)
+
+        title = QLabel("Alert Monitor")
+        title.setObjectName("BrandTitle")
+        title.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title)
+
+        subtitle = QLabel("Stay Informed, Stay Secure")
+        subtitle.setObjectName("BrandSubtitle")
+        subtitle.setAlignment(Qt.AlignCenter)
+        layout.addWidget(subtitle)
+
+        layout.addSpacing(24)
+
+        self.nav_buttons = []
+        nav_items = [
+            ("🏠  Dashboard", 0),
+            ("📋  Alerts", 1),
+            ("⚙  Settings", 2),
+            ("ℹ  About", 3),
+        ]
+        for label, idx in nav_items:
+            btn = QPushButton(label)
+            btn.setObjectName("NavButton")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
+            layout.addWidget(btn)
+            self.nav_buttons.append(btn)
+
+        layout.addStretch()
+
+        self._is_dark = True
+        self.theme_btn = QPushButton("☀  Light Theme")
+        self.theme_btn.setObjectName("NavButton")
+        self.theme_btn.setCursor(Qt.PointingHandCursor)
+        self.theme_btn.setFocusPolicy(Qt.NoFocus)
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        layout.addWidget(self.theme_btn)
+        return sidebar
+
+    def _toggle_theme(self) -> None:
+        self._is_dark = not self._is_dark
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(DARK_STYLESHEET if self._is_dark else LIGHT_STYLESHEET)
+        self.theme_btn.setText("☀  Light Theme" if self._is_dark else "🌙  Dark Theme")
+
+    def _build_top_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("TopBar")
+        bar.setFixedHeight(68)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(20, 10, 20, 10)
+        layout.setSpacing(20)
+
+        self.db_card = QFrame()
+        self.db_card.setObjectName("DbStatusCard")
+        db_layout = QVBoxLayout(self.db_card)
+        db_layout.setContentsMargins(12, 6, 16, 6)
+        db_layout.setSpacing(2)
+        self.db_status_lbl = QLabel("●  Connected to Database")
+        self.db_status_lbl.setObjectName("DbStatusTitle")
+        self.db_sub_lbl = QLabel("Application: Restricted Area Detection")
+        self.db_sub_lbl.setObjectName("DbStatusSub")
+        db_layout.addWidget(self.db_status_lbl)
+        db_layout.addWidget(self.db_sub_lbl)
+        layout.addWidget(self.db_card)
+
+        self.last_sync_lbl = QLabel("Last Sync:\n--")
+        self.last_sync_lbl.setObjectName("LastSyncLabel")
+        layout.addWidget(self.last_sync_lbl)
+
+        layout.addStretch()
+
+        app_running_lbl = QLabel("▶  Application Running")
+        app_running_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #16A34A;")
+        layout.addWidget(app_running_lbl)
+        return bar
+
+    def _switch_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        for i, btn in enumerate(self.nav_buttons):
+            btn.setProperty("active", "true" if i == index else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        if index == 1:
+            self._refresh_alerts_view()
+
+    def refresh_all(self) -> None:
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            return
+        self._sync_worker = SyncWorker(self.db, self)
+        self._sync_worker.data_ready.connect(self._on_sync_data_ready)
+        self._sync_worker.start()
+
+    def _on_sync_data_ready(self, payload: dict) -> None:
+        db_ok = payload["db_ok"]
+        if not db_ok:
+            return
+
+        self.dashboard_view.refresh(
+            payload["kpis"],
+            payload["recent"],
+            payload["apps"],
+            db_ok,
+            payload["cam_count"],
+            payload["latest_active"],
+        )
+        self._check_new_alert_popup(payload["latest_active"])
+        if self.stack.currentIndex() == 1:
+            self._refresh_alerts_view()
+
+    def _check_new_alert_popup(self, latest_active) -> None:
+        if not latest_active:
+            return
+        alert_id = latest_active["id"]
+        if self._last_notified_alert_id is None:
+            self._last_notified_alert_id = alert_id
+            return
+        if alert_id > self._last_notified_alert_id:
+            self._last_notified_alert_id = alert_id
+            cam = latest_active.get("camera", "")
+            atype = latest_active.get("alert_type", "").lower()
+
+            # Clear mute for this camera if a different event type arrived
+            self._muted_camera_events = {
+                (c, t) for (c, t) in self._muted_camera_events if c != cam or t == atype
+            }
+            if (cam, atype) in self._muted_camera_events:
+                return
+
+            if self._active_popup is not None:
+                try:
+                    self._active_popup.close()
+                except RuntimeError:
+                    pass
+                self._active_popup = None
+            popup = AlertPopup(latest_active, duration_sec=ALERT_POPUP_SECONDS, parent=self)
+            popup.mark_as_read_requested.connect(self._on_mark_as_read)
+            popup.destroyed.connect(lambda: setattr(self, "_active_popup", None))
+            # Position at bottom-right of main window
+            geo = self.geometry()
+            popup.move(geo.right() - popup.width() - 24, geo.bottom() - 160)
+            popup.show()
+            self._active_popup = popup
+
+            if latest_active["alert_type"].lower() == "fire":
+                self._start_siren()
+
+    def _start_siren(self) -> None:
+        if self._siren_thread is None or not self._siren_thread.isRunning():
+            self._siren_thread = SirenThread(self)
+            self._siren_thread.start()
+        # Auto-stop siren after 5 minutes if not marked as read
+        self._sound_stop_timer.start(5 * 60 * 1000)
+
+    def _stop_siren(self) -> None:
+        self._sound_stop_timer.stop()
+        if self._siren_thread is not None and self._siren_thread.isRunning():
+            self._siren_thread.stop()
+
+    def _on_mark_as_read(self, alert: dict) -> None:
+        self._stop_siren()
+        cam = alert.get("camera", "")
+        atype = alert.get("alert_type", "").lower()
+        if cam and atype:
+            self._muted_camera_events.add((cam, atype))
+        self.db.update_alert_status(alert["id"], "Acknowledged")
+        self.refresh_all()
+
+    def _on_mark_all_read(self) -> None:
+        self._stop_siren()
+        self.db.mark_all_alerts_read()
+        self.refresh_all()
+
+    def _on_toggle_application(self, app_id: int, action: str) -> None:
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if action == "start":
+                ok, msg = self.db.start_application(app_id)
+            else:
+                ok, msg = self.db.stop_application(app_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not ok:
+            QMessageBox.warning(self, "Application Control", msg)
+        self.refresh_all()
+
+    def _on_focus_application(self, app_id: int) -> None:
+        ok, msg = self.db.focus_application(app_id)
+        if not ok:
+            QMessageBox.warning(self, "Application Window", msg)
+
+    def closeEvent(self, event) -> None:
+        self._stop_siren()
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            self._sync_worker.wait(2000)
+        super().closeEvent(event)
+
+    def _refresh_alerts_view(self) -> None:
+        alerts = self.db.get_alerts(
+            status_filter=self.alerts_view.status_combo.currentText(),
+            type_filter=self.alerts_view.type_combo.currentText(),
+            search_text=self.alerts_view.search_input.text().strip(),
+        )
+        analytics = self.db.get_alert_analytics()
+        self.alerts_view.refresh(alerts, analytics)
+
+    def _open_alert_modal(self, alert: dict) -> None:
+        modal = AlertDetailModal(alert, self)
+        modal.status_changed.connect(self._on_status_changed)
+        modal.exec()
+
+    def _on_status_changed(self, alert_id: int, new_status: str) -> None:
+        self.db.update_alert_status(alert_id, new_status)
+        self.refresh_all()
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    app.setStyleSheet(APP_STYLESHEET)
+    window = MainWindow()
+    window.showMaximized()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
