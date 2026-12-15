@@ -1,3 +1,4 @@
+import ctypes
 import sys
 import winsound
 from datetime import datetime
@@ -18,22 +19,39 @@ from config import ALERT_POPUP_SECONDS, APP_VERSION, DBConfig, SYNC_INTERVAL_MS
 from database import DatabaseManager
 from ui.modals import AlertDetailModal, AlertPopup
 from ui.styles import APP_STYLESHEET, DARK_STYLESHEET, LIGHT_STYLESHEET
-from ui.views import AboutView, AlertsView, DashboardView, SettingsView
+from ui.views import AlertsView, DashboardView, SettingsView, SoundConfigView
 
 
 class SirenThread(QThread):
-    """Plays an alternating two-tone siren in the background."""
+    """Plays the configured alert sound in the background."""
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, sound_type: str = "Siren (Two-Tone)", volume: int = 100, parent=None) -> None:
         super().__init__(parent)
+        self.sound_type = sound_type
+        self.volume = max(0, min(100, int(volume)))
         self._running = True
 
+    def _apply_volume(self) -> None:
+        lvl = int((self.volume / 100.0) * 0xFFFF)
+        ctypes.windll.winmm.waveOutSetVolume(0, (lvl << 16) | lvl)
+
     def run(self) -> None:
+        self._apply_volume()
         while self._running:
-            winsound.Beep(950, 280)
-            if not self._running:
-                break
-            winsound.Beep(650, 280)
+            if self.sound_type == "Fast Beep":
+                winsound.Beep(1200, 180)
+                self.msleep(150)
+            elif self.sound_type == "System Chime":
+                winsound.PlaySound("SystemHand", winsound.SND_ALIAS)
+                self.msleep(800)
+            elif self.sound_type.lower().endswith(".wav"):
+                winsound.PlaySound(self.sound_type, winsound.SND_FILENAME)
+                self.msleep(500)
+            else:
+                winsound.Beep(950, 280)
+                if not self._running:
+                    break
+                winsound.Beep(650, 280)
 
     def stop(self) -> None:
         self._running = False
@@ -95,12 +113,12 @@ class MainWindow(QMainWindow):
         self.dashboard_view = DashboardView()
         self.alerts_view = AlertsView()
         self.settings_view = SettingsView()
-        self.about_view = AboutView()
+        self.sound_view = SoundConfigView()
 
         self.stack.addWidget(self.dashboard_view)
         self.stack.addWidget(self.alerts_view)
         self.stack.addWidget(self.settings_view)
-        self.stack.addWidget(self.about_view)
+        self.stack.addWidget(self.sound_view)
         right_col.addWidget(self.stack)
 
         main_layout.addLayout(right_col, stretch=1)
@@ -163,7 +181,7 @@ class MainWindow(QMainWindow):
             ("🏠  Dashboard", 0),
             ("📋  Alerts", 1),
             ("⚙  Settings", 2),
-            ("ℹ  About", 3),
+            ("🔊  Sound Config", 3),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -253,11 +271,11 @@ class MainWindow(QMainWindow):
             payload["cam_count"],
             payload["latest_active"],
         )
-        self._check_new_alert_popup(payload["latest_active"])
+        self._check_new_alert_popup(payload["latest_active"], payload["apps"])
         if self.stack.currentIndex() == 1:
             self._refresh_alerts_view()
 
-    def _check_new_alert_popup(self, latest_active) -> None:
+    def _check_new_alert_popup(self, latest_active, apps=None) -> None:
         if not latest_active:
             return
         alert_id = latest_active["id"]
@@ -291,12 +309,23 @@ class MainWindow(QMainWindow):
             popup.show()
             self._active_popup = popup
 
-            if latest_active["alert_type"].lower() == "fire":
-                self._start_siren()
+            sound_allowed = True
+            sound_type = "Siren (Two-Tone)"
+            sound_volume = 100
+            if apps is not None:
+                app_name = latest_active.get("application", "")
+                for a in apps:
+                    if a["name"] == app_name:
+                        sound_allowed = bool(a.get("sound_enabled", 1))
+                        sound_type = a.get("sound_type") or "Siren (Two-Tone)"
+                        sound_volume = int(a.get("sound_volume", 100))
+                        break
+            if sound_allowed and latest_active["alert_type"].lower() == "fire":
+                self._start_siren(sound_type, sound_volume)
 
-    def _start_siren(self) -> None:
+    def _start_siren(self, sound_type: str = "Siren (Two-Tone)", volume: int = 100) -> None:
         if self._siren_thread is None or not self._siren_thread.isRunning():
-            self._siren_thread = SirenThread(self)
+            self._siren_thread = SirenThread(sound_type, volume, self)
             self._siren_thread.start()
         # Auto-stop siren after 5 minutes if not marked as read
         self._sound_stop_timer.start(5 * 60 * 1000)
@@ -307,6 +336,15 @@ class MainWindow(QMainWindow):
             self._siren_thread.stop()
 
     def _on_mark_as_read(self, alert: dict) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Confirm Mark as Read",
+            "Are you sure you want to mark this alert as read?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
         self._stop_siren()
         cam = alert.get("camera", "")
         atype = alert.get("alert_type", "").lower()
@@ -316,6 +354,15 @@ class MainWindow(QMainWindow):
         self.refresh_all()
 
     def _on_mark_all_read(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Confirm Mark All Read",
+            "Are you sure you want to mark all active alerts as read?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
         self._stop_siren()
         self.db.mark_all_alerts_read()
         self.refresh_all()

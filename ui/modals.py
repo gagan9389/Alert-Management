@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
 )
 
@@ -186,4 +187,48 @@ class ImagePreviewModal(QDialog):
     def _on_mark_read(self) -> None:
         if self.alert:
             self.mark_as_read_requested.emit(self.alert)
+        self.accept()
+
+
+class ConfirmMarkReadModal(QDialog):
+    """Confirmation dialog with a Reason / Action Taken text box."""
+
+    def __init__(self, message: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Confirm Mark as Read")
+        self.setMinimumWidth(420)
+        self.reason_text = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        msg_lbl = QLabel(message)
+        msg_lbl.setWordWrap(True)
+        msg_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+        layout.addWidget(msg_lbl)
+
+        reason_lbl = QLabel("Reason / Action Taken:")
+        reason_lbl.setStyleSheet("font-size: 12px; font-weight: 600;")
+        layout.addWidget(reason_lbl)
+
+        self.reason_input = QTextEdit()
+        self.reason_input.setPlaceholderText("Enter reason or action taken (optional)...")
+        self.reason_input.setFixedHeight(80)
+        layout.addWidget(self.reason_input)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        cancel_btn = QPushButton("No")
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.clicked.connect(self.reject)
+        yes_btn = QPushButton("Yes")
+        yes_btn.setObjectName("PrimaryButton")
+        yes_btn.clicked.connect(self._on_yes)
+        btn_row.addWidget(yes_btn)
+        btn_row.addWidget(cancel_btn)
+        layout.addLayout(btn_row)
+
+    def _on_yes(self) -> None:
+        self.reason_text = self.reason_input.toPlainText().strip()
         self.accept()

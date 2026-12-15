@@ -83,6 +83,9 @@ class DatabaseManager:
                 ("launch_cmd", "VARCHAR(500) NULL"),
                 ("working_dir", "VARCHAR(500) NULL"),
                 ("pid", "INT NULL"),
+                ("sound_enabled", "TINYINT(1) NOT NULL DEFAULT 1"),
+                ("sound_type", "VARCHAR(255) NOT NULL DEFAULT 'Siren (Two-Tone)'"),
+                ("sound_volume", "INT NOT NULL DEFAULT 100"),
             ]:
                 cur.execute(f"SHOW COLUMNS FROM applications LIKE '{col}'")
                 if not cur.fetchone():
@@ -119,6 +122,9 @@ class DatabaseManager:
             cur.execute("SHOW COLUMNS FROM alerts LIKE 'snapshot_blob'")
             if not cur.fetchone():
                 cur.execute("ALTER TABLE alerts ADD COLUMN snapshot_blob LONGBLOB NULL AFTER snapshot_path")
+            cur.execute("SHOW COLUMNS FROM alerts LIKE 'action_taken'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE alerts ADD COLUMN action_taken VARCHAR(500) NULL AFTER status")
 
             cur.execute(
                 """
@@ -318,9 +324,18 @@ class DatabaseManager:
     def get_applications(self) -> List[Dict[str, Any]]:
         with self.cursor() as cur:
             cur.execute(
-                "SELECT id, name, status, last_heartbeat, launch_cmd FROM applications ORDER BY id"
+                "SELECT id, name, status, last_heartbeat, launch_cmd, sound_enabled, sound_type, sound_volume FROM applications ORDER BY id"
             )
             return cur.fetchall()
+
+    def update_app_sound(
+        self, app_id: int, enabled: bool, sound_type: str = "Siren (Two-Tone)", volume: int = 100
+    ) -> None:
+        with self.cursor() as cur:
+            cur.execute(
+                "UPDATE applications SET sound_enabled = %s, sound_type = %s, sound_volume = %s WHERE id = %s",
+                (1 if enabled else 0, sound_type, max(0, min(100, int(volume))), app_id),
+            )
 
     def get_camera_count(self) -> int:
         with self.cursor() as cur:
@@ -344,13 +359,25 @@ class DatabaseManager:
             )
             return cur.fetchone()
 
-    def update_alert_status(self, alert_id: int, new_status: str) -> None:
+    def update_alert_status(self, alert_id: int, new_status: str, action_taken: Optional[str] = None) -> None:
         with self.cursor() as cur:
-            cur.execute("UPDATE alerts SET status = %s WHERE id = %s", (new_status, alert_id))
+            if action_taken is not None:
+                cur.execute(
+                    "UPDATE alerts SET status = %s, action_taken = %s WHERE id = %s",
+                    (new_status, action_taken.strip() or None, alert_id),
+                )
+            else:
+                cur.execute("UPDATE alerts SET status = %s WHERE id = %s", (new_status, alert_id))
 
-    def mark_all_alerts_read(self) -> int:
+    def mark_all_alerts_read(self, action_taken: Optional[str] = None) -> int:
         with self.cursor() as cur:
-            cur.execute("UPDATE alerts SET status = 'Acknowledged' WHERE status = 'Active'")
+            if action_taken is not None:
+                cur.execute(
+                    "UPDATE alerts SET status = 'Acknowledged', action_taken = %s WHERE status = 'Active'",
+                    (action_taken.strip() or None,),
+                )
+            else:
+                cur.execute("UPDATE alerts SET status = 'Acknowledged' WHERE status = 'Active'")
             return cur.rowcount
 
     def cleanup_old_alerts(self) -> int:
@@ -592,6 +619,52 @@ class DatabaseManager:
             return True, "Updated Telegram ID & Chat ID in model_config."
         except Error as exc:
             return False, f"Failed to update Telegram config: {exc.msg}"
+
+    def get_icon_path(self) -> str:
+        """Read icon_path from talabira_fire_and_smoke_detection.model_config."""
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database="talabira_fire_and_smoke_detection",
+                connection_timeout=5,
+            )
+            cur = conn.cursor(dictionary=True)
+            cur.execute("SHOW COLUMNS FROM model_config LIKE 'icon_path'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE model_config ADD COLUMN icon_path VARCHAR(255) NULL")
+                conn.commit()
+            cur.execute("SELECT icon_path FROM model_config WHERE is_active = 1 ORDER BY id LIMIT 1")
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if row and row.get("icon_path"):
+                return row["icon_path"]
+        except Error:
+            pass
+        return ""
+
+    def update_icon_path(self, icon_path: str) -> Tuple[bool, str]:
+        """Update icon_path in talabira_fire_and_smoke_detection.model_config."""
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database="talabira_fire_and_smoke_detection",
+                connection_timeout=5,
+            )
+            cur = conn.cursor()
+            cur.execute("UPDATE model_config SET icon_path = %s WHERE is_active = 1", (icon_path.strip(),))
+            conn.commit()
+            cur.close()
+            conn.close()
+            return True, "Updated Icon path in model_config."
+        except Error as exc:
+            return False, f"Failed to update icon_path: {exc.msg}"
 
     def sync_from_fire_smoke_db(self) -> int:
         """Sync new detections and cameras from all configured SOURCE_DATABASES."""

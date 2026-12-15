@@ -1,5 +1,5 @@
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -72,6 +72,25 @@ def make_pill_label(text: str) -> QWidget:
     )
     layout.addWidget(lbl)
     return container
+
+
+def _make_eye_icon() -> QIcon:
+    """Draw a clean outline eye icon matching the user's design."""
+    pm = QPixmap(24, 24)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor("#F8FAFC"), 2.0)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(2, 12)
+    path.quadTo(12, 4, 22, 12)
+    path.quadTo(12, 20, 2, 12)
+    p.drawPath(path)
+    p.drawEllipse(9, 9, 6, 6)
+    p.end()
+    return QIcon(pm)
 
 
 class ApplicationStatusCard(QFrame):
@@ -152,11 +171,13 @@ class ApplicationStatusCard(QFrame):
             h.addWidget(btn)
 
             if ok:
-                eye_btn = QPushButton("👁")
+                eye_btn = QPushButton("")
+                eye_btn.setIcon(_make_eye_icon())
+                eye_btn.setIconSize(QSize(18, 18))
                 eye_btn.setObjectName("SecondaryButton")
                 eye_btn.setToolTip("Show Application Window")
                 eye_btn.setCursor(Qt.PointingHandCursor)
-                eye_btn.setFixedSize(30, 24)
+                eye_btn.setFixedSize(32, 24)
                 eye_btn.clicked.connect(lambda _=False, aid=app_id: self.focus_app_requested.emit(aid))
                 h.addWidget(eye_btn)
         self.rows_layout.addWidget(row)

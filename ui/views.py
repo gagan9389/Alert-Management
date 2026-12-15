@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -178,6 +179,14 @@ class DashboardView(QWidget):
         ap_header = QHBoxLayout()
         ap_title = QLabel("Recent Alerts")
         ap_title.setObjectName("SectionTitle")
+        self.recent_app_filter = QComboBox()
+        self.recent_app_filter.addItems([
+            "All Applications",
+            "Fire & Smoke Detection",
+            "Camera Tampering",
+            "Restricted Area Detection",
+        ])
+        self.recent_app_filter.currentTextChanged.connect(self._on_recent_filter_changed)
         mark_all_btn = QPushButton("✓  Mark All Read")
         mark_all_btn.setObjectName("SecondaryButton")
         mark_all_btn.setCursor(Qt.PointingHandCursor)
@@ -187,6 +196,8 @@ class DashboardView(QWidget):
         view_all_btn.setCursor(Qt.PointingHandCursor)
         view_all_btn.clicked.connect(self.view_all_requested.emit)
         ap_header.addWidget(ap_title)
+        ap_header.addSpacing(12)
+        ap_header.addWidget(self.recent_app_filter)
         ap_header.addStretch()
         ap_header.addWidget(view_all_btn)
         ap_header.addWidget(mark_all_btn)
@@ -198,6 +209,28 @@ class DashboardView(QWidget):
         layout.addWidget(alerts_panel, stretch=3)
 
         self._last_recent_sig = None
+        self._last_recent_alerts = []
+
+    def _on_recent_filter_changed(self) -> None:
+        self._last_recent_sig = None
+        self._render_recent_table()
+
+    def _render_recent_table(self) -> None:
+        selected = self.recent_app_filter.currentText()
+        filtered = (
+            self._last_recent_alerts
+            if selected == "All Applications"
+            else [a for a in self._last_recent_alerts if a.get("application") == selected]
+        )
+        recent_sig = (selected, [(a["id"], a["status"]) for a in filtered])
+        if recent_sig != self._last_recent_sig:
+            self._last_recent_sig = recent_sig
+            populate_alerts_table(
+                self.recent_table,
+                filtered,
+                self.view_alert_requested.emit,
+                self.mark_as_read_requested.emit,
+            )
 
     def refresh(self, kpis: dict, recent_alerts: list, apps: list, db_ok: bool, cam_count: int, latest_active) -> None:
         self.active_card.set_value(kpis["active"])
@@ -205,15 +238,8 @@ class DashboardView(QWidget):
         self.resolved_card.set_value(kpis["resolved"])
         self.pending_card.set_value(kpis["pending"])
 
-        recent_sig = [(a["id"], a["status"]) for a in recent_alerts]
-        if recent_sig != self._last_recent_sig:
-            self._last_recent_sig = recent_sig
-            populate_alerts_table(
-                self.recent_table,
-                recent_alerts,
-                self.view_alert_requested.emit,
-                self.mark_as_read_requested.emit,
-            )
+        self._last_recent_alerts = recent_alerts
+        self._render_recent_table()
         self.app_status_card.update_status(apps, db_ok, cam_count, kpis["active"])
         self.live_alert_card.set_alert(latest_active)
 
@@ -364,6 +390,29 @@ class SettingsView(QWidget):
         tg_row.addLayout(tg_col1)
         tg_row.addLayout(tg_col2)
         db_layout.addLayout(tg_row)
+
+        db_layout.addWidget(QLabel("Application Icon (Fire & Smoke)"))
+        icon_row = QHBoxLayout()
+        icon_row.setSpacing(10)
+        self.icon_preview = QLabel()
+        self.icon_preview.setFixedSize(36, 36)
+        self.icon_preview.setAlignment(Qt.AlignCenter)
+        self.icon_preview.setStyleSheet(
+            "border: 1px solid #475569; border-radius: 6px; background-color: #0F172A;"
+        )
+        initial_icon = db.get_icon_path()
+        self.icon_path_input = QLineEdit(initial_icon)
+        self.icon_path_input.setPlaceholderText("Select icon file (.png, .ico, .jpg)")
+        self._update_icon_preview(initial_icon)
+        browse_icon_btn = QPushButton("📁  Upload Icon")
+        browse_icon_btn.setObjectName("SecondaryButton")
+        browse_icon_btn.setCursor(Qt.PointingHandCursor)
+        browse_icon_btn.setFixedHeight(34)
+        browse_icon_btn.clicked.connect(self._browse_icon)
+        icon_row.addWidget(self.icon_preview)
+        icon_row.addWidget(self.icon_path_input, stretch=1)
+        icon_row.addWidget(browse_icon_btn)
+        db_layout.addLayout(icon_row)
         db_layout.addStretch()
 
         db_btns = QHBoxLayout()
@@ -472,12 +521,30 @@ class SettingsView(QWidget):
         cam_layout.addWidget(cam_table)
         layout.addWidget(cam_card, stretch=2)
 
-    def _save_telegram_config(self) -> None:
-        ok, msg = DatabaseManager().update_telegram_config(self.tg_id_input.text(), self.tg_chat_input.text())
-        if ok:
-            QMessageBox.information(self, "Settings Saved", msg)
+    def _update_icon_preview(self, path: str) -> None:
+        pm = QPixmap(path) if path else QPixmap()
+        if not pm.isNull():
+            self.icon_preview.setPixmap(pm.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         else:
-            QMessageBox.warning(self, "Error", msg)
+            self.icon_preview.setPixmap(QPixmap())
+            self.icon_preview.setText("🖼")
+
+    def _browse_icon(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Application Icon", "", "Images (*.png *.ico *.jpg *.jpeg)"
+        )
+        if path:
+            self.icon_path_input.setText(path)
+            self._update_icon_preview(path)
+
+    def _save_telegram_config(self) -> None:
+        db = DatabaseManager()
+        ok1, msg1 = db.update_telegram_config(self.tg_id_input.text(), self.tg_chat_input.text())
+        ok2, msg2 = db.update_icon_path(self.icon_path_input.text())
+        if ok1 and ok2:
+            QMessageBox.information(self, "Settings Saved", f"{msg1}\n{msg2}")
+        else:
+            QMessageBox.warning(self, "Error", f"{msg1}\n{msg2}")
 
     def _save_thresholds(self) -> None:
         fire_pct = self._sliders["Fire & Smoke Detection"].value()
@@ -488,8 +555,8 @@ class SettingsView(QWidget):
             QMessageBox.warning(self, "Error", msg)
 
 
-class AboutView(QWidget):
-    """Application information view."""
+class SoundConfigView(QWidget):
+    """Per-application alert sound configuration view."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -497,7 +564,7 @@ class AboutView(QWidget):
         layout.setContentsMargins(20, 16, 20, 20)
         layout.setSpacing(14)
 
-        title = QLabel("About")
+        title = QLabel("Sound Configuration")
         title.setObjectName("SectionTitle")
         layout.addWidget(title)
 
@@ -505,11 +572,82 @@ class AboutView(QWidget):
         card.setObjectName("PanelCard")
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(20, 20, 20, 20)
-        c_layout.setSpacing(8)
-        c_layout.addWidget(QLabel(f"<b>{APP_VERSION}</b>"))
-        c_layout.addWidget(QLabel("Stay Informed, Stay Secure"))
-        c_layout.addWidget(
-            QLabel("Real-time security alert monitoring dashboard built with PySide6 and MySQL.")
-        )
+        c_layout.setSpacing(12)
+
+        subtitle = QLabel("Configure alert sound and enable/disable siren for each application:")
+        c_layout.addWidget(subtitle)
+
+        self._rows = {}
+        for app in DatabaseManager().get_applications():
+            row = QHBoxLayout()
+            chk = QCheckBox(app["name"])
+            chk.setChecked(bool(app.get("sound_enabled", 1)))
+            chk.setMinimumWidth(220)
+
+            combo = QComboBox()
+            combo.addItems(["Siren (Two-Tone)", "Fast Beep", "System Chime", "Custom WAV..."])
+            cur_sound = app.get("sound_type") or "Siren (Two-Tone)"
+            if cur_sound in ("Siren (Two-Tone)", "Fast Beep", "System Chime"):
+                combo.setCurrentText(cur_sound)
+            else:
+                combo.setCurrentText("Custom WAV...")
+
+            wav_input = QLineEdit("" if cur_sound in ("Siren (Two-Tone)", "Fast Beep", "System Chime") else cur_sound)
+            wav_input.setPlaceholderText("Optional .wav file path")
+            wav_input.setVisible(combo.currentText() == "Custom WAV...")
+
+            browse_btn = QPushButton("Browse")
+            browse_btn.setObjectName("SecondaryButton")
+            browse_btn.setVisible(combo.currentText() == "Custom WAV...")
+
+            def _on_combo(txt, wi=wav_input, bb=browse_btn):
+                is_custom = txt == "Custom WAV..."
+                wi.setVisible(is_custom)
+                bb.setVisible(is_custom)
+
+            combo.currentTextChanged.connect(_on_combo)
+
+            def _browse(_=False, wi=wav_input):
+                p, _ = QFileDialog.getOpenFileName(self, "Select Alert Sound", "", "WAV Audio (*.wav)")
+                if p:
+                    wi.setText(p)
+
+            browse_btn.clicked.connect(_browse)
+
+            vol_val = int(app.get("sound_volume", 100))
+            vol_slider = QSlider(Qt.Horizontal)
+            vol_slider.setRange(0, 100)
+            vol_slider.setValue(vol_val)
+            vol_slider.setFixedWidth(120)
+            vol_lbl = QLabel(f"{vol_val}%")
+            vol_lbl.setFixedWidth(36)
+            vol_slider.valueChanged.connect(lambda v, l=vol_lbl: l.setText(f"{v}%"))
+
+            row.addWidget(chk)
+            row.addWidget(combo)
+            row.addWidget(wav_input, stretch=1)
+            row.addWidget(browse_btn)
+            row.addWidget(QLabel("Vol:"))
+            row.addWidget(vol_slider)
+            row.addWidget(vol_lbl)
+            c_layout.addLayout(row)
+            self._rows[app["id"]] = (chk, combo, wav_input, vol_slider)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        save_btn = QPushButton("Save Sound Settings")
+        save_btn.setObjectName("PrimaryButton")
+        save_btn.setCursor(Qt.PointingHandCursor)
+        save_btn.clicked.connect(self._save)
+        btn_row.addWidget(save_btn)
+        c_layout.addLayout(btn_row)
+
         layout.addWidget(card)
         layout.addStretch()
+
+    def _save(self) -> None:
+        db = DatabaseManager()
+        for app_id, (chk, combo, wav_input, vol_slider) in self._rows.items():
+            sound_val = wav_input.text().strip() if combo.currentText() == "Custom WAV..." else combo.currentText()
+            db.update_app_sound(app_id, chk.isChecked(), sound_val or "Siren (Two-Tone)", vol_slider.value())
+        QMessageBox.information(self, "Sound Configuration", "Sound settings saved.")
