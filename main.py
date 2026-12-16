@@ -113,12 +113,10 @@ class MainWindow(QMainWindow):
         self.dashboard_view = DashboardView()
         self.alerts_view = AlertsView()
         self.settings_view = SettingsView()
-        self.sound_view = SoundConfigView()
 
         self.stack.addWidget(self.dashboard_view)
         self.stack.addWidget(self.alerts_view)
         self.stack.addWidget(self.settings_view)
-        self.stack.addWidget(self.sound_view)
         right_col.addWidget(self.stack)
 
         main_layout.addLayout(right_col, stretch=1)
@@ -181,7 +179,6 @@ class MainWindow(QMainWindow):
             ("🏠  Dashboard", 0),
             ("📋  Alerts", 1),
             ("⚙  Settings", 2),
-            ("🔊  Sound Config", 3),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -277,6 +274,7 @@ class MainWindow(QMainWindow):
 
     def _check_new_alert_popup(self, latest_active, apps=None) -> None:
         if not latest_active:
+            self._stop_siren()
             return
         alert_id = latest_active["id"]
         if self._last_notified_alert_id is None:
@@ -320,7 +318,7 @@ class MainWindow(QMainWindow):
                         sound_type = a.get("sound_type") or "Siren (Two-Tone)"
                         sound_volume = int(a.get("sound_volume", 100))
                         break
-            if sound_allowed and latest_active["alert_type"].lower() == "fire":
+            if sound_allowed and atype != "normal":
                 self._start_siren(sound_type, sound_volume)
 
     def _start_siren(self, sound_type: str = "Siren (Two-Tone)", volume: int = 100) -> None:

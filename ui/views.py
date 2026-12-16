@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTableWidget,
@@ -490,36 +491,96 @@ class SettingsView(QWidget):
         top_row.addWidget(det_card, stretch=5)
         layout.addLayout(top_row, stretch=3)
 
-        # Bottom Card: Connected Cameras
-        cam_card = QFrame()
-        cam_card.setObjectName("PanelCard")
-        cam_layout = QVBoxLayout(cam_card)
-        cam_layout.setContentsMargins(18, 14, 18, 14)
-        cam_layout.setSpacing(10)
+        # Bottom Card: Sound Configuration (per-application)
+        sound_card = QFrame()
+        sound_card.setObjectName("PanelCard")
+        s_layout = QVBoxLayout(sound_card)
+        s_layout.setContentsMargins(18, 14, 18, 14)
+        s_layout.setSpacing(10)
 
-        cam_hdr = QHBoxLayout()
-        cam_title = QLabel("📹  Connected Cameras")
-        cam_title.setObjectName("SectionTitle")
-        add_cam_btn = QPushButton("Add Camera")
-        add_cam_btn.setObjectName("PrimaryButton")
-        cam_hdr.addWidget(cam_title)
-        cam_hdr.addStretch()
-        cam_hdr.addWidget(add_cam_btn)
-        cam_layout.addLayout(cam_hdr)
+        s_hdr = QHBoxLayout()
+        s_title = QLabel("🔊  Sound Configuration")
+        s_title.setObjectName("SectionTitle")
+        save_sound_btn = QPushButton("Save Sound Settings")
+        save_sound_btn.setObjectName("PrimaryButton")
+        save_sound_btn.setCursor(Qt.PointingHandCursor)
+        save_sound_btn.clicked.connect(self._save_sound_settings)
+        s_hdr.addWidget(s_title)
+        s_hdr.addStretch()
+        s_hdr.addWidget(save_sound_btn)
+        s_layout.addLayout(s_hdr)
 
-        cam_table = QTableWidget(2, 4)
-        cam_table.setHorizontalHeaderLabels(["Camera ID", "Zone", "Assigned Module", "Stream Status"])
-        cam_table.verticalHeader().setVisible(False)
-        cam_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        cam_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        for r, vals in enumerate([
-            ("Camera 1", "Entry", "Fire & Smoke Detection", "Online"),
-            ("Camera 2", "Entry Gate", "Camera Tampering", "Online"),
-        ]):
-            for c, v in enumerate(vals):
-                cam_table.setItem(r, c, QTableWidgetItem(v))
-        cam_layout.addWidget(cam_table)
-        layout.addWidget(cam_card, stretch=2)
+        s_scroll = QScrollArea()
+        s_scroll.setObjectName("AppStatusScroll")
+        s_scroll.setWidgetResizable(True)
+        s_scroll.setFrameShape(QFrame.NoFrame)
+        s_container = QWidget()
+        s_container.setObjectName("AppStatusContainer")
+        s_rows_layout = QVBoxLayout(s_container)
+        s_rows_layout.setContentsMargins(0, 4, 6, 4)
+        s_rows_layout.setSpacing(8)
+
+        self._sound_rows = {}
+        for app in db.get_applications():
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            chk = QCheckBox(app["name"])
+            chk.setChecked(bool(app.get("sound_enabled", 1)))
+            chk.setMinimumWidth(200)
+
+            combo = QComboBox()
+            combo.addItems(["Siren (Two-Tone)", "Fast Beep", "System Chime", "Custom WAV..."])
+            cur_sound = app.get("sound_type") or "Siren (Two-Tone)"
+            if cur_sound in ("Siren (Two-Tone)", "Fast Beep", "System Chime"):
+                combo.setCurrentText(cur_sound)
+            else:
+                combo.setCurrentText("Custom WAV...")
+
+            wav_input = QLineEdit("" if cur_sound in ("Siren (Two-Tone)", "Fast Beep", "System Chime") else cur_sound)
+            wav_input.setPlaceholderText("Optional .wav file path")
+            wav_input.setVisible(combo.currentText() == "Custom WAV...")
+
+            browse_btn = QPushButton("Browse")
+            browse_btn.setObjectName("SecondaryButton")
+            browse_btn.setVisible(combo.currentText() == "Custom WAV...")
+
+            def _on_combo(txt, wi=wav_input, bb=browse_btn):
+                is_custom = txt == "Custom WAV..."
+                wi.setVisible(is_custom)
+                bb.setVisible(is_custom)
+
+            combo.currentTextChanged.connect(_on_combo)
+
+            def _browse(_=False, wi=wav_input):
+                p, _ = QFileDialog.getOpenFileName(self, "Select Alert Sound", "", "WAV Audio (*.wav)")
+                if p:
+                    wi.setText(p)
+
+            browse_btn.clicked.connect(_browse)
+
+            vol_val = int(app.get("sound_volume", 100))
+            vol_slider = QSlider(Qt.Horizontal)
+            vol_slider.setRange(0, 100)
+            vol_slider.setValue(vol_val)
+            vol_slider.setFixedWidth(120)
+            vol_lbl = QLabel(f"{vol_val}%")
+            vol_lbl.setFixedWidth(36)
+            vol_slider.valueChanged.connect(lambda v, l=vol_lbl: l.setText(f"{v}%"))
+
+            row.addWidget(chk)
+            row.addWidget(combo)
+            row.addWidget(wav_input, stretch=1)
+            row.addWidget(browse_btn)
+            row.addWidget(QLabel("Vol:"))
+            row.addWidget(vol_slider)
+            row.addWidget(vol_lbl)
+            s_rows_layout.addLayout(row)
+            self._sound_rows[app["id"]] = (chk, combo, wav_input, vol_slider)
+
+        s_rows_layout.addStretch()
+        s_scroll.setWidget(s_container)
+        s_layout.addWidget(s_scroll)
+        layout.addWidget(sound_card, stretch=2)
 
     def _update_icon_preview(self, path: str) -> None:
         pm = QPixmap(path) if path else QPixmap()
@@ -553,6 +614,13 @@ class SettingsView(QWidget):
             QMessageBox.information(self, "Settings Saved", msg)
         else:
             QMessageBox.warning(self, "Error", msg)
+
+    def _save_sound_settings(self) -> None:
+        db = DatabaseManager()
+        for app_id, (chk, combo, wav_input, vol_slider) in self._sound_rows.items():
+            sound_val = wav_input.text().strip() if combo.currentText() == "Custom WAV..." else combo.currentText()
+            db.update_app_sound(app_id, chk.isChecked(), sound_val or "Siren (Two-Tone)", vol_slider.value())
+        QMessageBox.information(self, "Sound Configuration", "Sound settings saved.")
 
 
 class SoundConfigView(QWidget):
