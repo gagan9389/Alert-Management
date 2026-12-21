@@ -428,10 +428,16 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _refresh_alerts_view(self) -> None:
+        date_filter = (
+            self.alerts_view._selected_date.toString("yyyy-MM-dd")
+            if self.alerts_view._selected_date is not None
+            else None
+        )
         alerts = self.db.get_alerts(
             status_filter=self.alerts_view.status_combo.currentText(),
             type_filter=self.alerts_view.type_combo.currentText(),
             search_text=self.alerts_view.search_input.text().strip(),
+            date_filter=date_filter,
         )
         analytics = self.db.get_alert_analytics()
         self.alerts_view.refresh(alerts, analytics)

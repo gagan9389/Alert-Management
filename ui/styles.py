@@ -1,15 +1,15 @@
 LIGHT_STYLESHEET = """
 QMainWindow {
-    background-color: #F3F6FA;
+    background-color: #F8FAFC;
 }
 
 QWidget#Sidebar {
     background-color: #FFFFFF;
-    border-right: 1px solid #E2E8F0;
+    border-right: 1px solid #CBD5E1;
 }
 
 QLabel#BrandTitle {
-    color: #0F172A;
+    color: #1A1B23;
     font-size: 20px;
     font-weight: 700;
 }
@@ -21,7 +21,7 @@ QLabel#BrandSubtitle {
 
 QPushButton#NavButton {
     background-color: transparent;
-    color: #334155;
+    color: #434655;
     border: none;
     border-radius: 8px;
     padding: 12px 16px;
@@ -31,12 +31,12 @@ QPushButton#NavButton {
 }
 
 QPushButton#NavButton:hover {
-    background-color: #EFF6FF;
-    color: #1D6FE8;
+    background-color: #F1F5F9;
+    color: #1A1B23;
 }
 
 QPushButton#NavButton[active="true"] {
-    background-color: #1D6FE8;
+    background-color: #0037B0;
     color: #FFFFFF;
 }
 
@@ -176,7 +176,7 @@ QLabel#LiveAlertPreview {
 }
 
 QPushButton#PrimaryButton {
-    background-color: #1D6FE8;
+    background-color: #0037B0;
     color: #FFFFFF;
     border: none;
     border-radius: 6px;
@@ -186,7 +186,7 @@ QPushButton#PrimaryButton {
 }
 
 QPushButton#PrimaryButton:hover {
-    background-color: #1558B8;
+    background-color: #1D4ED8;
 }
 
 QPushButton#SecondaryButton {
@@ -223,7 +223,7 @@ QHeaderView::section {
     border-bottom: 1px solid #E2E8F0;
 }
 
-QLineEdit, QComboBox {
+QLineEdit, QComboBox, QDateEdit {
     background-color: #FFFFFF;
     border: 1px solid #CBD5E1;
     border-radius: 6px;
@@ -468,7 +468,7 @@ QHeaderView::section {
     border-bottom: 1px solid #1E293B;
 }
 
-QLineEdit, QComboBox {
+QLineEdit, QComboBox, QDateEdit {
     background-color: #0B0F19;
     border: 1px solid #1E293B;
     border-radius: 8px;

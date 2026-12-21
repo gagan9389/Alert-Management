@@ -187,6 +187,7 @@ class DatabaseManager:
         status_filter: Optional[str] = None,
         type_filter: Optional[str] = None,
         search_text: Optional[str] = None,
+        date_filter: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         query = """
             SELECT
@@ -215,6 +216,9 @@ class DatabaseManager:
             query += " AND (a.details LIKE %s OR app.name LIKE %s OR cam.name LIKE %s)"
             like = f"%{search_text}%"
             params.extend([like, like, like])
+        if date_filter:
+            query += " AND DATE(a.timestamp) = %s"
+            params.append(date_filter)
 
         query += " ORDER BY a.timestamp DESC, a.id DESC"
         if limit is not None:

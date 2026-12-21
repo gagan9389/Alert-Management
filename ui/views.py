@@ -1,13 +1,15 @@
 import base64
 from datetime import datetime
 import os
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtGui import QPixmap, QTextDocument
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCalendarWidget,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -279,7 +281,16 @@ class AlertsView(QWidget):
         self.type_combo.addItems(["All", "Fire", "Smoke", "Intrusion", "Fence Breach", "High Crowd", "Normal"])
         self.type_combo.currentTextChanged.connect(lambda _: self.filter_changed.emit())
 
-        filter_bar.addWidget(self.search_input, stretch=3)
+        self._selected_date = None
+        self.date_btn = QPushButton("📅")
+        self.date_btn.setObjectName("SecondaryButton")
+        self.date_btn.setToolTip("Filter by Date")
+        self.date_btn.setCursor(Qt.PointingHandCursor)
+        self.date_btn.setFixedHeight(34)
+        self.date_btn.clicked.connect(self._open_calendar_popup)
+
+        filter_bar.addWidget(self.search_input, stretch=2)
+        filter_bar.addWidget(self.date_btn)
         filter_bar.addWidget(QLabel("Status:"))
         filter_bar.addWidget(self.status_combo, stretch=1)
         filter_bar.addWidget(QLabel("Type:"))
@@ -305,6 +316,35 @@ class AlertsView(QWidget):
         charts_layout.addWidget(self.camera_chart)
         charts_layout.addWidget(self.type_chart)
         layout.addWidget(charts_panel, stretch=1)
+
+    def _open_calendar_popup(self) -> None:
+        dlg = QDialog(self, Qt.Popup)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(6, 6, 6, 6)
+        cal = QCalendarWidget()
+        if self._selected_date:
+            cal.setSelectedDate(self._selected_date)
+
+        def _pick(qdate: QDate):
+            self._selected_date = qdate
+            self.date_btn.setText(f"📅 {qdate.toString('dd-MM-yyyy')}")
+            dlg.accept()
+            self.filter_changed.emit()
+
+        def _clear():
+            self._selected_date = None
+            self.date_btn.setText("📅")
+            dlg.accept()
+            self.filter_changed.emit()
+
+        cal.clicked.connect(_pick)
+        clear_btn = QPushButton("Clear Date")
+        clear_btn.setObjectName("SecondaryButton")
+        clear_btn.clicked.connect(_clear)
+        v.addWidget(cal)
+        v.addWidget(clear_btn)
+        dlg.move(self.date_btn.mapToGlobal(self.date_btn.rect().bottomLeft()))
+        dlg.exec()
 
     def refresh(self, alerts: list, analytics: dict = None) -> None:
         populate_alerts_table(
@@ -444,12 +484,22 @@ class SettingsView(QWidget):
         det_layout.setSpacing(10)
 
         det_hdr = QHBoxLayout()
-        det_title = QLabel("🎚  Detection & Alerts")
+        det_title = QLabel("🎚  Threshold Configuration")
         det_title.setObjectName("SectionTitle")
         det_hdr.addWidget(det_title)
         det_hdr.addStretch()
         det_hdr.addWidget(QLabel("Cameras Linked"))
         det_layout.addLayout(det_hdr)
+
+        det_scroll = QScrollArea()
+        det_scroll.setObjectName("AppStatusScroll")
+        det_scroll.setWidgetResizable(True)
+        det_scroll.setFrameShape(QFrame.NoFrame)
+        det_container = QWidget()
+        det_container.setObjectName("AppStatusContainer")
+        det_rows_layout = QVBoxLayout(det_container)
+        det_rows_layout.setContentsMargins(0, 4, 6, 4)
+        det_rows_layout.setSpacing(10)
 
         fire_val = db.get_fire_threshold()
         self._sliders = {}
@@ -474,10 +524,12 @@ class SettingsView(QWidget):
             row.addWidget(chk, stretch=3)
             row.addWidget(slider, stretch=4)
             row.addWidget(spin)
-            det_layout.addLayout(row)
+            det_rows_layout.addLayout(row)
             self._sliders[label_text] = slider
 
-        det_layout.addStretch()
+        det_rows_layout.addStretch()
+        det_scroll.setWidget(det_container)
+        det_layout.addWidget(det_scroll, stretch=1)
 
         det_btns = QHBoxLayout()
         det_btns.addStretch()
