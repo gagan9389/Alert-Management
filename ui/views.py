@@ -1,5 +1,9 @@
+import base64
+from datetime import datetime
+import os
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPixmap, QTextDocument
+from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -365,9 +369,9 @@ class SettingsView(QWidget):
 
         col_prof = QVBoxLayout()
         col_prof.addWidget(QLabel("Active Application Profile"))
-        prof_combo = QComboBox()
-        prof_combo.addItems(["Fire & Smoke Detection", "Camera Tampering", "All Modules"])
-        col_prof.addWidget(prof_combo)
+        self.prof_combo = QComboBox()
+        self.prof_combo.addItems(["Fire & Smoke Detection", "Camera Tampering", "Restricted Area Detection", "All Modules"])
+        col_prof.addWidget(self.prof_combo)
 
         row_2.addLayout(col_sync)
         row_2.addLayout(col_prof)
@@ -418,11 +422,16 @@ class SettingsView(QWidget):
 
         db_btns = QHBoxLayout()
         db_btns.addStretch()
+        report_btn = QPushButton("📄  Download Report")
+        report_btn.setObjectName("SecondaryButton")
+        report_btn.setCursor(Qt.PointingHandCursor)
+        report_btn.clicked.connect(self._download_report)
         test_btn = QPushButton("Test Connection")
         test_btn.setObjectName("SecondaryButton")
         save_db_btn = QPushButton("Save Changes")
         save_db_btn.setObjectName("PrimaryButton")
         save_db_btn.clicked.connect(self._save_telegram_config)
+        db_btns.addWidget(report_btn)
         db_btns.addWidget(test_btn)
         db_btns.addWidget(save_db_btn)
         db_layout.addLayout(db_btns)
@@ -468,18 +477,14 @@ class SettingsView(QWidget):
             det_layout.addLayout(row)
             self._sliders[label_text] = slider
 
-        chime_chk = QCheckBox("Audible Desktop Siren (auto-stops after 5 mins)")
-        chime_chk.setChecked(True)
-        arch_chk = QCheckBox("Auto-Snapshot Archiving (24h retention)")
-        arch_chk.setChecked(True)
-        det_layout.addWidget(chime_chk)
-        det_layout.addWidget(arch_chk)
         det_layout.addStretch()
 
         det_btns = QHBoxLayout()
         det_btns.addStretch()
         reset_btn = QPushButton("Reset Defaults")
         reset_btn.setObjectName("SecondaryButton")
+        reset_btn.setCursor(Qt.PointingHandCursor)
+        reset_btn.clicked.connect(self._reset_thresholds)
         save_det_btn = QPushButton("Save Thresholds")
         save_det_btn.setObjectName("PrimaryButton")
         save_det_btn.clicked.connect(self._save_thresholds)
@@ -580,6 +585,18 @@ class SettingsView(QWidget):
         s_rows_layout.addStretch()
         s_scroll.setWidget(s_container)
         s_layout.addWidget(s_scroll)
+
+        opts_row = QHBoxLayout()
+        opts_row.setSpacing(24)
+        chime_chk = QCheckBox("Audible Desktop Siren (auto-stops after 5 mins)")
+        chime_chk.setChecked(True)
+        arch_chk = QCheckBox("Auto-Snapshot Archiving (24h retention)")
+        arch_chk.setChecked(True)
+        opts_row.addWidget(chime_chk)
+        opts_row.addWidget(arch_chk)
+        opts_row.addStretch()
+        s_layout.addLayout(opts_row)
+
         layout.addWidget(sound_card, stretch=2)
 
     def _update_icon_preview(self, path: str) -> None:
@@ -597,6 +614,11 @@ class SettingsView(QWidget):
         if path:
             self.icon_path_input.setText(path)
             self._update_icon_preview(path)
+            ok, msg = DatabaseManager().update_icon_path(path)
+            if ok:
+                QMessageBox.information(self, "Icon Updated", msg)
+            else:
+                QMessageBox.warning(self, "Error", msg)
 
     def _save_telegram_config(self) -> None:
         db = DatabaseManager()
@@ -606,6 +628,15 @@ class SettingsView(QWidget):
             QMessageBox.information(self, "Settings Saved", f"{msg1}\n{msg2}")
         else:
             QMessageBox.warning(self, "Error", f"{msg1}\n{msg2}")
+
+    def _reset_thresholds(self) -> None:
+        for slider in self._sliders.values():
+            slider.setValue(50)
+        ok, msg = DatabaseManager().update_fire_threshold(50)
+        if ok:
+            QMessageBox.information(self, "Defaults Restored", "Thresholds reset to 50%.")
+        else:
+            QMessageBox.warning(self, "Error", msg)
 
     def _save_thresholds(self) -> None:
         fire_pct = self._sliders["Fire & Smoke Detection"].value()
@@ -621,6 +652,79 @@ class SettingsView(QWidget):
             sound_val = wav_input.text().strip() if combo.currentText() == "Custom WAV..." else combo.currentText()
             db.update_app_sound(app_id, chk.isChecked(), sound_val or "Siren (Two-Tone)", vol_slider.value())
         QMessageBox.information(self, "Sound Configuration", "Sound settings saved.")
+
+    def _download_report(self) -> None:
+        selected_app = self.prof_combo.currentText()
+        slug = selected_app.lower().replace("&", "and").replace(" ", "_")
+        while "__" in slug:
+            slug = slug.replace("__", "_")
+        default_name = f"{slug}_reports.pdf"
+        save_path, _ = QFileDialog.getSaveFileName(
+            self, "Save Alert Report", default_name, "PDF Files (*.pdf)"
+        )
+        if not save_path:
+            return
+
+        db = DatabaseManager()
+        alerts = db.get_alerts()
+        if selected_app != "All Modules":
+            alerts = [a for a in alerts if a.get("application") == selected_app]
+        report_title = f"{selected_app} - Report" if selected_app != "All Modules" else "Alert Monitor - Report"
+        logo_path = db.get_icon_path()
+        logo_html = ""
+        if logo_path and os.path.isfile(logo_path):
+            with open(logo_path, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode("ascii")
+            logo_html = f'<div style="text-align:center;"><img src="data:image/png;base64,{b64}" height="48"/></div>'
+
+        now_str = datetime.now().strftime("%d/%m/%Y, %H:%M")
+        today_str = datetime.now().strftime("%d-%m-%Y")
+        rows_html = []
+        for idx, a in enumerate(alerts, start=1):
+            ts = a["timestamp"]
+            d_str = ts.strftime("%d.%m.%Y")
+            t_str = ts.strftime("%H:%M:%S")
+            snap_html = "—"
+            sp = a.get("snapshot_path") or ""
+            if sp and os.path.isfile(sp):
+                with open(sp, "rb") as sf:
+                    sb64 = base64.b64encode(sf.read()).decode("ascii")
+                snap_html = f'<img src="data:image/jpeg;base64,{sb64}" width="110" height="65"/>'
+            rows_html.append(
+                f"<tr>"
+                f"<td align='center' valign='middle'>{idx}</td>"
+                f"<td align='center' valign='middle'>{a['camera']}</td>"
+                f"<td align='center' valign='middle'>{a['alert_type']}</td>"
+                f"<td align='center' valign='middle'>{d_str}</td>"
+                f"<td align='center' valign='middle'>{t_str}</td>"
+                f"<td align='center' valign='middle' style='padding:0;'>{snap_html}</td>"
+                f"</tr>"
+            )
+
+        html = f"""
+        <html><body style="font-family: 'Times New Roman', Times, serif; font-size: 10pt; color: #000000;">
+        <p style="margin-bottom: 4px;">Download Report Date: {now_str}</p>
+        {logo_html}
+        <p style="text-align:center; margin: 4px 0 8px 0;">{report_title}</p>
+        <p style="margin: 0 0 6px 0;">From: {today_str},00:00<br/>To: {today_str},23:59</p>
+        <table border="1" cellspacing="0" cellpadding="4" width="100%" style="border-collapse: collapse; border: 1px solid #000000;">
+            <thead>
+                <tr>
+                    <th>S.NO</th><th>Camera Location</th><th>Object Name</th><th>Date</th><th>Time</th><th>Snapshot</th>
+                </tr>
+            </thead>
+            <tbody>{''.join(rows_html)}</tbody>
+        </table>
+        </body></html>
+        """
+
+        printer = QPrinter(QPrinter.HighResolution)
+        printer.setOutputFormat(QPrinter.PdfFormat)
+        printer.setOutputFileName(save_path)
+        doc = QTextDocument()
+        doc.setHtml(html)
+        doc.print_(printer)
+        QMessageBox.information(self, "Report Downloaded", f"Saved report to:\n{save_path}")
 
 
 class SoundConfigView(QWidget):

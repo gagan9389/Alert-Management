@@ -147,7 +147,20 @@ class MainWindow(QMainWindow):
         self.sync_timer.start(SYNC_INTERVAL_MS)
 
         self._switch_page(0)
+        self._set_dark_title_bar(True)
         self.refresh_all()
+
+    def _set_dark_title_bar(self, dark: bool) -> None:
+        try:
+            hwnd = int(self.winId())
+            dwmapi = ctypes.windll.dwmapi
+            val = ctypes.c_int(1 if dark else 0)
+            dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+            # DWMWA_CAPTION_COLOR (35) in 0x00BBGGRR format: #0E1320 -> 0x0020130E
+            caption_color = ctypes.c_int(0x0020130E if dark else 0x00FFFFFF)
+            dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_color), ctypes.sizeof(caption_color))
+        except Exception:
+            pass
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
@@ -191,6 +204,21 @@ class MainWindow(QMainWindow):
 
         layout.addStretch()
 
+        self.sidebar_status_card = QFrame()
+        self.sidebar_status_card.setObjectName("PanelCard")
+        ss_layout = QVBoxLayout(self.sidebar_status_card)
+        ss_layout.setContentsMargins(12, 10, 12, 10)
+        ss_layout.setSpacing(4)
+        self.sidebar_status_title = QLabel("●  All systems normal")
+        self.sidebar_status_title.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 700;")
+        self.sidebar_status_sub = QLabel("Monitoring cameras & DB.")
+        self.sidebar_status_sub.setWordWrap(True)
+        self.sidebar_status_sub.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        ss_layout.addWidget(self.sidebar_status_title)
+        ss_layout.addWidget(self.sidebar_status_sub)
+        layout.addWidget(self.sidebar_status_card)
+        layout.addSpacing(8)
+
         self._is_dark = True
         self.theme_btn = QPushButton("☀  Light Theme")
         self.theme_btn.setObjectName("NavButton")
@@ -206,6 +234,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(DARK_STYLESHEET if self._is_dark else LIGHT_STYLESHEET)
         self.theme_btn.setText("☀  Light Theme" if self._is_dark else "🌙  Dark Theme")
+        self._set_dark_title_bar(self._is_dark)
 
     def _build_top_bar(self) -> QFrame:
         bar = QFrame()
@@ -268,6 +297,15 @@ class MainWindow(QMainWindow):
             payload["cam_count"],
             payload["latest_active"],
         )
+        active_cnt = payload["kpis"]["active"]
+        if active_cnt > 0:
+            self.sidebar_status_title.setText("●  Attention needed")
+            self.sidebar_status_title.setStyleSheet("color: #F87171; font-size: 12px; font-weight: 700;")
+            self.sidebar_status_sub.setText(f"{active_cnt} active alert(s) require review.")
+        else:
+            self.sidebar_status_title.setText("●  All systems normal")
+            self.sidebar_status_title.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 700;")
+            self.sidebar_status_sub.setText(f"{payload['cam_count']} cameras monitored, database connected.")
         self._check_new_alert_popup(payload["latest_active"], payload["apps"])
         if self.stack.currentIndex() == 1:
             self._refresh_alerts_view()

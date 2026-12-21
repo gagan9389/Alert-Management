@@ -245,11 +245,12 @@ QScrollArea#AppStatusScroll, QWidget#AppStatusContainer {
 
 DARK_STYLESHEET = """
 QMainWindow {
-    background-color: #0F172A;
+    background-color: #0B0F19;
 }
 
 QWidget#Sidebar {
-    background-color: #0B1120;
+    background-color: #0E1320;
+    border-right: 1px solid #1E293B;
 }
 
 QLabel#BrandTitle {
@@ -301,9 +302,9 @@ QFrame#DbStatusCard[connected="false"] {
 }
 
 QFrame#PanelCard {
-    background-color: #1E293B;
-    border: 1px solid #334155;
-    border-radius: 10px;
+    background-color: #131926;
+    border: 1px solid #1E293B;
+    border-radius: 12px;
 }
 
 QLabel#SectionTitle {
@@ -420,11 +421,11 @@ QLabel#LiveAlertPreview {
 }
 
 QPushButton#PrimaryButton {
-    background-color: #1D6FE8;
+    background-color: #3B82F6;
     color: #FFFFFF;
     border: none;
-    border-radius: 6px;
-    padding: 6px 14px;
+    border-radius: 8px;
+    padding: 7px 15px;
     font-size: 13px;
     font-weight: 600;
 }
@@ -434,44 +435,44 @@ QPushButton#PrimaryButton:hover {
 }
 
 QPushButton#SecondaryButton {
-    background-color: #334155;
+    background-color: #1E293B;
     color: #F8FAFC;
-    border: none;
-    border-radius: 6px;
-    padding: 6px 14px;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 7px 15px;
     font-size: 13px;
     font-weight: 600;
 }
 
 QPushButton#SecondaryButton:hover {
-    background-color: #475569;
+    background-color: #334155;
 }
 
 QTableWidget {
-    background-color: #1E293B;
+    background-color: #131926;
     border: none;
-    gridline-color: #334155;
+    gridline-color: #1E293B;
     font-size: 13px;
     color: #E2E8F0;
-    selection-background-color: #334155;
+    selection-background-color: #1E293B;
     selection-color: #F8FAFC;
 }
 
 QHeaderView::section {
-    background-color: #0F172A;
+    background-color: #0E1320;
     color: #94A3B8;
     font-weight: 700;
-    font-size: 12px;
+    font-size: 11px;
     padding: 8px;
     border: none;
-    border-bottom: 1px solid #334155;
+    border-bottom: 1px solid #1E293B;
 }
 
 QLineEdit, QComboBox {
-    background-color: #0F172A;
-    border: 1px solid #475569;
-    border-radius: 6px;
-    padding: 6px 10px;
+    background-color: #0B0F19;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+    padding: 7px 12px;
     font-size: 13px;
     color: #F8FAFC;
 }

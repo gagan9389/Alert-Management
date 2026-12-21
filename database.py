@@ -161,74 +161,6 @@ class DatabaseManager:
                     ],
                 )
 
-            cur.execute("SELECT COUNT(*) AS cnt FROM alerts")
-            if cur.fetchone()["cnt"] == 0:
-                cur.execute("SELECT id, name FROM applications")
-                apps = {row["name"]: row["id"] for row in cur.fetchall()}
-                cur.execute("SELECT id, name FROM cameras")
-                cams = {row["name"]: row["id"] for row in cur.fetchall()}
-
-                seed_alerts = [
-                    (
-                        datetime(2026, 4, 12, 10, 14, 32),
-                        apps["Restricted Area Detection"],
-                        cams["Camera 1"],
-                        "Intrusion",
-                        "Person detected in Restricted Area (Camera 1)",
-                        "Active",
-                        None,
-                        "rtsp://localhost:8554/cam1",
-                    ),
-                    (
-                        datetime(2026, 4, 12, 10, 13, 50),
-                        apps["Restricted Area Detection"],
-                        cams["Camera 3"],
-                        "Fence Breach",
-                        "Object crossed the boundary (Camera 3)",
-                        "Active",
-                        None,
-                        "rtsp://localhost:8554/cam3",
-                    ),
-                    (
-                        datetime(2026, 4, 12, 10, 12, 20),
-                        apps["Crowd Detection"],
-                        cams["Camera 2"],
-                        "High Crowd",
-                        "Crowd density exceeded 80% (Camera 2)",
-                        "Acknowledged",
-                        None,
-                        "rtsp://localhost:8554/cam2",
-                    ),
-                    (
-                        datetime(2026, 4, 12, 9, 58, 12),
-                        apps["Restricted Area Detection"],
-                        cams["Camera 1"],
-                        "Normal",
-                        "Area Clear (Camera 1)",
-                        "Resolved",
-                        None,
-                        "rtsp://localhost:8554/cam1",
-                    ),
-                    (
-                        datetime(2026, 4, 12, 9, 45, 17),
-                        apps["Crowd Detection"],
-                        cams["Camera 2"],
-                        "Normal",
-                        "Crowd back to normal (Camera 2)",
-                        "Resolved",
-                        None,
-                        "rtsp://localhost:8554/cam2",
-                    ),
-                ]
-                cur.executemany(
-                    """
-                    INSERT INTO alerts
-                    (timestamp, application_id, camera_id, alert_type, details, status, snapshot_path, video_stream_url)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    seed_alerts,
-                )
-
     def get_kpis(self) -> Dict[str, int]:
         with self.cursor() as cur:
             cur.execute(
@@ -621,7 +553,7 @@ class DatabaseManager:
             return False, f"Failed to update Telegram config: {exc.msg}"
 
     def get_icon_path(self) -> str:
-        """Read icon_path from talabira_fire_and_smoke_detection.model_config."""
+        """Read report_logo_path from talabira_fire_and_smoke_detection.model_config."""
         try:
             conn = mysql.connector.connect(
                 host=self.config.host,
@@ -632,22 +564,22 @@ class DatabaseManager:
                 connection_timeout=5,
             )
             cur = conn.cursor(dictionary=True)
-            cur.execute("SHOW COLUMNS FROM model_config LIKE 'icon_path'")
+            cur.execute("SHOW COLUMNS FROM model_config LIKE 'report_logo_path'")
             if not cur.fetchone():
-                cur.execute("ALTER TABLE model_config ADD COLUMN icon_path VARCHAR(255) NULL")
+                cur.execute("ALTER TABLE model_config ADD COLUMN report_logo_path VARCHAR(255) NULL")
                 conn.commit()
-            cur.execute("SELECT icon_path FROM model_config WHERE is_active = 1 ORDER BY id LIMIT 1")
+            cur.execute("SELECT report_logo_path FROM model_config WHERE is_active = 1 ORDER BY id LIMIT 1")
             row = cur.fetchone()
             cur.close()
             conn.close()
-            if row and row.get("icon_path"):
-                return row["icon_path"]
+            if row and row.get("report_logo_path"):
+                return row["report_logo_path"]
         except Error:
             pass
         return ""
 
     def update_icon_path(self, icon_path: str) -> Tuple[bool, str]:
-        """Update icon_path in talabira_fire_and_smoke_detection.model_config."""
+        """Update report_logo_path in talabira_fire_and_smoke_detection.model_config."""
         try:
             conn = mysql.connector.connect(
                 host=self.config.host,
@@ -658,13 +590,13 @@ class DatabaseManager:
                 connection_timeout=5,
             )
             cur = conn.cursor()
-            cur.execute("UPDATE model_config SET icon_path = %s WHERE is_active = 1", (icon_path.strip(),))
+            cur.execute("UPDATE model_config SET report_logo_path = %s WHERE is_active = 1", (icon_path.strip(),))
             conn.commit()
             cur.close()
             conn.close()
-            return True, "Updated Icon path in model_config."
+            return True, "Updated report_logo_path in model_config."
         except Error as exc:
-            return False, f"Failed to update icon_path: {exc.msg}"
+            return False, f"Failed to update report_logo_path: {exc.msg}"
 
     def sync_from_fire_smoke_db(self) -> int:
         """Sync new detections and cameras from all configured SOURCE_DATABASES."""
