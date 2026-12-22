@@ -278,6 +278,39 @@ class DatabaseManager:
             cur.execute("SELECT COUNT(*) AS cnt FROM cameras WHERE is_active = 1")
             return int(cur.fetchone()["cnt"])
 
+    def get_cameras(self) -> List[Dict[str, Any]]:
+        with self.cursor() as cur:
+            cur.execute("SELECT id, name, stream_url, is_active FROM cameras ORDER BY id")
+            return cur.fetchall()
+
+    def get_all_source_cameras(self) -> List[Dict[str, Any]]:
+        """Fetch cameras from all configured SOURCE_DATABASES."""
+        all_cams: List[Dict[str, Any]] = []
+        for source_db, app_name in self.config.get_source_databases():
+            try:
+                conn = mysql.connector.connect(
+                    host=self.config.host,
+                    port=self.config.port,
+                    user=self.config.user,
+                    password=self.config.password,
+                    database=source_db,
+                    connection_timeout=3,
+                )
+                cur = conn.cursor(dictionary=True)
+                cur.execute("SELECT cameName, location, status FROM camera ORDER BY id")
+                for row in cur.fetchall():
+                    all_cams.append({
+                        "app": app_name,
+                        "name": f"{row['cameName']} ({app_name})",
+                        "location": row.get("location") or "",
+                        "is_active": int(row.get("status") or 0) == 1,
+                    })
+                cur.close()
+                conn.close()
+            except Error:
+                continue
+        return all_cams or self.get_cameras()
+
     def get_latest_active_alert(self) -> Optional[Dict[str, Any]]:
         with self.cursor() as cur:
             cur.execute(

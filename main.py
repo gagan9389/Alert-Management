@@ -2,10 +2,12 @@ import ctypes
 import sys
 import winsound
 from datetime import datetime
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QThread, QTimer, Signal
+import qtawesome as qta
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -19,7 +21,8 @@ from config import ALERT_POPUP_SECONDS, APP_VERSION, DBConfig, SYNC_INTERVAL_MS
 from database import DatabaseManager
 from ui.modals import AlertDetailModal, AlertPopup
 from ui.styles import APP_STYLESHEET, DARK_STYLESHEET, LIGHT_STYLESHEET
-from ui.views import AlertsView, DashboardView, SettingsView, SoundConfigView
+from ui.views import AlertsView, DashboardView, SettingsView
+from ui.widgets import SidebarBackground
 
 
 class SirenThread(QThread):
@@ -79,6 +82,7 @@ class SyncWorker(QThread):
             payload["recent"] = self.db.get_alerts(limit=10)
             payload["apps"] = self.db.get_applications()
             payload["cam_count"] = self.db.get_camera_count()
+            payload["cameras"] = self.db.get_all_source_cameras()
             payload["latest_active"] = self.db.get_latest_active_alert()
         self.data_ready.emit(payload)
 
@@ -101,8 +105,8 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(0)
 
         # Sidebar
-        sidebar = self._build_sidebar()
-        main_layout.addWidget(sidebar)
+        self.sidebar = self._build_sidebar()
+        main_layout.addWidget(self.sidebar)
 
         # Right content area
         right_col = QVBoxLayout()
@@ -128,6 +132,8 @@ class MainWindow(QMainWindow):
         self.dashboard_view.mark_all_read_requested.connect(self._on_mark_all_read)
         self.dashboard_view.toggle_app_requested.connect(self._on_toggle_application)
         self.dashboard_view.focus_app_requested.connect(self._on_focus_application)
+        self.dashboard_view.fullscreen_requested.connect(self._toggle_fullscreen)
+        self.dashboard_view.theme_toggle_requested.connect(self._toggle_theme)
         self.alerts_view.view_alert_requested.connect(self._open_alert_modal)
         self.alerts_view.mark_as_read_requested.connect(self._on_mark_as_read)
         self.alerts_view.filter_changed.connect(self._refresh_alerts_view)
@@ -163,19 +169,18 @@ class MainWindow(QMainWindow):
             pass
 
     def _build_sidebar(self) -> QWidget:
-        sidebar = QWidget()
-        sidebar.setObjectName("Sidebar")
+        sidebar = SidebarBackground()
         sidebar.setFixedWidth(220)
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(16, 24, 16, 24)
         layout.setSpacing(8)
 
-        bell = QLabel("🔔")
+        bell = QLabel()
         bell.setAlignment(Qt.AlignCenter)
-        bell.setStyleSheet("font-size: 40px; color: #EF4444;")
+        bell.setPixmap(qta.icon("fa5s.shield-alt", color="#38BDF8").pixmap(44, 44))
         layout.addWidget(bell)
 
-        title = QLabel("Alert Monitor")
+        title = QLabel("Cairo Alert Engine")
         title.setObjectName("BrandTitle")
         title.setAlignment(Qt.AlignCenter)
         layout.addWidget(title)
@@ -189,13 +194,15 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons = []
         nav_items = [
-            ("🏠  Dashboard", 0),
-            ("📋  Alerts", 1),
-            ("⚙  Settings", 2),
+            ("Dashboard", "fa5s.home", 0),
+            ("Alerts", "fa5s.bell", 1),
+            ("Settings", "fa5s.cog", 2),
         ]
-        for label, idx in nav_items:
-            btn = QPushButton(label)
+        for label, icon_name, idx in nav_items:
+            btn = QPushButton(f"  {label}")
             btn.setObjectName("NavButton")
+            btn.setIcon(qta.icon(icon_name, color="#B9CBE8", color_on="#FFFFFF"))
+            btn.setIconSize(QSize(18, 18))
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
@@ -220,20 +227,20 @@ class MainWindow(QMainWindow):
         layout.addSpacing(8)
 
         self._is_dark = True
-        self.theme_btn = QPushButton("☀  Light Theme")
-        self.theme_btn.setObjectName("NavButton")
-        self.theme_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_btn.setFocusPolicy(Qt.NoFocus)
-        self.theme_btn.clicked.connect(self._toggle_theme)
-        layout.addWidget(self.theme_btn)
         return sidebar
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showMaximized()
+        else:
+            self.showFullScreen()
 
     def _toggle_theme(self) -> None:
         self._is_dark = not self._is_dark
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(DARK_STYLESHEET if self._is_dark else LIGHT_STYLESHEET)
-        self.theme_btn.setText("☀  Light Theme" if self._is_dark else "🌙  Dark Theme")
+        self.sidebar.set_dark(self._is_dark)
         self._set_dark_title_bar(self._is_dark)
 
     def _build_top_bar(self) -> QFrame:
@@ -270,6 +277,18 @@ class MainWindow(QMainWindow):
 
     def _switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
+        page = self.stack.currentWidget()
+        if page is not None:
+            effect = QGraphicsOpacityEffect(page)
+            page.setGraphicsEffect(effect)
+            anim = QPropertyAnimation(effect, b"opacity", self)
+            anim.setDuration(180)
+            anim.setStartValue(0.0)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.finished.connect(lambda: page.setGraphicsEffect(None))
+            anim.start()
+            self._tab_anim = anim
         for i, btn in enumerate(self.nav_buttons):
             btn.setProperty("active", "true" if i == index else "false")
             btn.style().unpolish(btn)
@@ -296,6 +315,7 @@ class MainWindow(QMainWindow):
             db_ok,
             payload["cam_count"],
             payload["latest_active"],
+            payload.get("cameras"),
         )
         active_cnt = payload["kpis"]["active"]
         if active_cnt > 0:
@@ -454,6 +474,7 @@ class MainWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLESHEET)
     window = MainWindow()
     window.showMaximized()

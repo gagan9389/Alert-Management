@@ -1,8 +1,9 @@
 import base64
 from datetime import datetime
 import os
-from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtCore import QDate, QSize, Qt, Signal
 from PySide6.QtGui import QPixmap, QTextDocument
+import qtawesome as qta
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -104,6 +105,7 @@ def populate_alerts_table(table: QTableWidget, alerts: list, on_view_clicked, on
         if alert.get("status") == "Active" and on_mark_read is not None:
             read_btn = QPushButton("Mark Read")
             read_btn.setObjectName("SecondaryButton")
+            read_btn.setStyleSheet("padding: 2px 8px;")
             read_btn.setCursor(Qt.PointingHandCursor)
             read_btn.setFixedHeight(28)
             read_btn.clicked.connect(lambda _=False, a=alert: on_mark_read(a))
@@ -132,7 +134,7 @@ def build_alerts_table() -> QTableWidget:
     table.setColumnWidth(5, 84)
     header.setSectionResizeMode(6, QHeaderView.ResizeToContents)
     header.setSectionResizeMode(7, QHeaderView.Fixed)
-    table.setColumnWidth(7, 168)
+    table.setColumnWidth(7, 190)
     return table
 
 
@@ -145,20 +147,65 @@ class DashboardView(QWidget):
     mark_all_read_requested = Signal()
     toggle_app_requested = Signal(int, str)
     focus_app_requested = Signal(int)
+    fullscreen_requested = Signal()
+    theme_toggle_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 20)
-        layout.setSpacing(16)
+        layout.setContentsMargins(20, 14, 20, 20)
+        layout.setSpacing(14)
+
+        # Top Header Bar
+        top_hdr = QHBoxLayout()
+        hdr_left = QVBoxLayout()
+        hdr_left.setSpacing(2)
+        h_title = QLabel("Alert Engine - Dashboard")
+        h_title.setObjectName("SectionTitle")
+        h_title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        h_sub = QLabel("Real-time monitoring and alert management")
+        h_sub.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        hdr_left.addWidget(h_title)
+        hdr_left.addWidget(h_sub)
+        top_hdr.addLayout(hdr_left)
+        top_hdr.addStretch()
+
+        self.live_pill = QLabel("●  Live")
+        self.live_pill.setStyleSheet("color: #22C55E; font-size: 13px; font-weight: 700;")
+        self.hdr_time_lbl = QLabel(datetime.now().strftime("%d %b %Y, %I:%M %p"))
+        self.hdr_time_lbl.setObjectName("LastSyncLabel")
+        top_hdr.addWidget(self.live_pill)
+        top_hdr.addSpacing(10)
+        top_hdr.addWidget(QLabel("|"))
+        top_hdr.addSpacing(10)
+        top_hdr.addWidget(self.hdr_time_lbl)
+        top_hdr.addSpacing(10)
+
+        for icon_name, tip, slot in [
+            ("fa5s.bell", "View Alerts", self.view_all_requested.emit),
+            ("fa5s.expand", "Toggle Fullscreen", self.fullscreen_requested.emit),
+            ("fa5s.sun", "Toggle Light / Dark Theme", self.theme_toggle_requested.emit),
+        ]:
+            ibtn = QPushButton()
+            ibtn.setObjectName("SecondaryButton")
+            ibtn.setFixedSize(36, 36)
+            ibtn.setIcon(qta.icon(icon_name, color="#64748B"))
+            ibtn.setIconSize(QSize(16, 16))
+            ibtn.setToolTip(tip)
+            ibtn.setCursor(Qt.PointingHandCursor)
+            ibtn.setFocusPolicy(Qt.NoFocus)
+            ibtn.clicked.connect(slot)
+            top_hdr.addWidget(ibtn)
+
+        layout.addLayout(top_hdr)
 
         # KPI Row
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(14)
-        self.active_card = KPICard("Active Alerts", "#FEE2E2", "#DC2626", "!", "active", "Requires immediate review")
-        self.total_card = KPICard("Total Alerts", "#DBEAFE", "#1D4ED8", "🔔", "total", "Recorded across cameras")
-        self.resolved_card = KPICard("Resolved", "#DCFCE7", "#047857", "✓", "resolved", "Verified & closed")
-        self.pending_card = KPICard("Pending", "#EDE9FE", "#6D28D9", "⏱", "pending", "Queued for inspection")
+        self.active_card = KPICard("Active Alerts", "#FEE2E2", "#ED1453", "fa5s.bell", "active", "Requires immediate review")
+        self.total_card = KPICard("Total Alerts", "#DBEAFE", "#176BFF", "fa5s.video", "total", "Recorded across cameras")
+        self.resolved_card = KPICard("Resolved", "#DCFCE7", "#00B879", "fa5s.check", "resolved", "Verified & closed")
+        self.pending_card = KPICard("Pending", "#EDE9FE", "#813BFA", "fa5s.hourglass-half", "pending", "Queued for inspection")
         for card in (self.active_card, self.total_card, self.resolved_card, self.pending_card):
             kpi_row.addWidget(card)
         layout.addLayout(kpi_row)
@@ -168,13 +215,14 @@ class DashboardView(QWidget):
         mid_row.setSpacing(16)
 
         self.live_alert_card = LiveAlertCard()
+        self.live_alert_card.setMinimumHeight(290)
         self.app_status_card = ApplicationStatusCard()
         self.app_status_card.toggle_app_requested.connect(self.toggle_app_requested.emit)
         self.app_status_card.focus_app_requested.connect(self.focus_app_requested.emit)
 
-        mid_row.addWidget(self.live_alert_card, stretch=5)
-        mid_row.addWidget(self.app_status_card, stretch=5)
-        layout.addLayout(mid_row, stretch=2)
+        mid_row.addWidget(self.live_alert_card, stretch=6)
+        mid_row.addWidget(self.app_status_card, stretch=4)
+        layout.addLayout(mid_row, stretch=3)
 
         # Bottom: Recent Alerts Panel
         alerts_panel = QFrame()
@@ -211,12 +259,91 @@ class DashboardView(QWidget):
         ap_layout.addLayout(ap_header)
 
         self.recent_table = build_alerts_table()
-        self.recent_table.setMinimumHeight(235)
+        self.recent_table.setMinimumHeight(200)
         ap_layout.addWidget(self.recent_table)
-        layout.addWidget(alerts_panel, stretch=3)
+
+        # Bottom Row: Recent Alerts (Left) + Camera Status & Logs (Right)
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(16)
+        bottom_row.addWidget(alerts_panel, stretch=6)
+
+        cam_logs_panel = QFrame()
+        cam_logs_panel.setObjectName("PanelCard")
+        cl_layout = QVBoxLayout(cam_logs_panel)
+        cl_layout.setContentsMargins(16, 14, 16, 14)
+        cl_layout.setSpacing(10)
+
+        cl_hdr = QHBoxLayout()
+        cl_icon = QLabel()
+        cl_icon.setPixmap(qta.icon("fa5s.video", color="#38BDF8").pixmap(18, 18))
+        cl_title = QLabel("Camera Status & Logs")
+        cl_title.setObjectName("SectionTitle")
+        cl_live = QLabel("Live")
+        cl_live.setStyleSheet(
+            "background-color: #064E3B; color: #34D399; border: 1px solid #059669; "
+            "border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+        )
+        cl_hdr.addWidget(cl_icon)
+        cl_hdr.addSpacing(6)
+        cl_hdr.addWidget(cl_title)
+        cl_hdr.addStretch()
+        cl_hdr.addWidget(cl_live)
+        cl_layout.addLayout(cl_hdr)
+
+        # 3 mini KPI boxes: Online, Offline, Total
+        cam_kpi_row = QHBoxLayout()
+        cam_kpi_row.setSpacing(10)
+        self.cam_online_val = self._make_mini_kpi(cam_kpi_row, "Online", "#34D399")
+        self.cam_offline_val = self._make_mini_kpi(cam_kpi_row, "Offline", "#F87171")
+        self.cam_total_val = self._make_mini_kpi(cam_kpi_row, "Total", "#60A5FA")
+        cl_layout.addLayout(cam_kpi_row)
+
+        ch_hdr = QHBoxLayout()
+        ch_lbl = QLabel("Camera health")
+        ch_lbl.setStyleSheet("font-size: 13px; font-weight: 700;")
+        self.cam_sync_lbl = QLabel("Last sync: --")
+        self.cam_sync_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        ch_hdr.addWidget(ch_lbl)
+        ch_hdr.addStretch()
+        ch_hdr.addWidget(self.cam_sync_lbl)
+        cl_layout.addLayout(ch_hdr)
+
+        self.cam_health_layout = QVBoxLayout()
+        self.cam_health_layout.setSpacing(6)
+        cl_layout.addLayout(self.cam_health_layout)
+
+        act_lbl = QLabel("Activity log")
+        act_lbl.setStyleSheet("font-size: 13px; font-weight: 700; border-top: 1px solid #1E293B; padding-top: 6px;")
+        cl_layout.addWidget(act_lbl)
+
+        self.logs_box = QLabel("Waiting for sync logs...")
+        self.logs_box.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.logs_box.setWordWrap(True)
+        self.logs_box.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        cl_layout.addWidget(self.logs_box, stretch=1)
+
+        bottom_row.addWidget(cam_logs_panel, stretch=4)
+        layout.addLayout(bottom_row, stretch=2)
 
         self._last_recent_sig = None
         self._last_recent_alerts = []
+
+    def _make_mini_kpi(self, parent_layout: QHBoxLayout, title: str, color: str) -> QLabel:
+        box = QFrame()
+        box.setStyleSheet(
+            "background-color: rgba(15, 23, 42, 140); border: 1px solid #1E293B; border-radius: 10px;"
+        )
+        v = QVBoxLayout(box)
+        v.setContentsMargins(12, 8, 12, 8)
+        v.setSpacing(2)
+        t_lbl = QLabel(title)
+        t_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        val_lbl = QLabel("0")
+        val_lbl.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {color};")
+        v.addWidget(t_lbl)
+        v.addWidget(val_lbl)
+        parent_layout.addWidget(box, 1)
+        return val_lbl
 
     def _on_recent_filter_changed(self) -> None:
         self._last_recent_sig = None
@@ -239,7 +366,8 @@ class DashboardView(QWidget):
                 self.mark_as_read_requested.emit,
             )
 
-    def refresh(self, kpis: dict, recent_alerts: list, apps: list, db_ok: bool, cam_count: int, latest_active) -> None:
+    def refresh(self, kpis: dict, recent_alerts: list, apps: list, db_ok: bool, cam_count: int, latest_active, cameras: list = None) -> None:
+        self.hdr_time_lbl.setText(datetime.now().strftime("%d %b %Y, %I:%M %p"))
         self.active_card.set_value(kpis["active"])
         self.total_card.set_value(kpis["total"])
         self.resolved_card.set_value(kpis["resolved"])
@@ -249,6 +377,50 @@ class DashboardView(QWidget):
         self._render_recent_table()
         self.app_status_card.update_status(apps, db_ok, cam_count, kpis["active"])
         self.live_alert_card.set_alert(latest_active)
+
+        if cameras is not None:
+            online_cnt = sum(1 for c in cameras if c.get("is_active"))
+            offline_cnt = len(cameras) - online_cnt
+            self.cam_online_val.setText(str(online_cnt))
+            self.cam_offline_val.setText(str(offline_cnt))
+            self.cam_total_val.setText(str(len(cameras)))
+
+            while self.cam_health_layout.count():
+                item = self.cam_health_layout.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+
+            for c in cameras[:3]:
+                row_w = QWidget()
+                rh = QHBoxLayout(row_w)
+                rh.setContentsMargins(0, 2, 0, 2)
+                rh.setSpacing(10)
+                c_icon = QLabel()
+                c_icon.setFixedSize(28, 28)
+                c_icon.setAlignment(Qt.AlignCenter)
+                c_icon.setStyleSheet("background-color: #172554; border: 1px solid #1D4ED8; border-radius: 7px;")
+                c_icon.setPixmap(qta.icon("fa5s.video", color="#60A5FA").pixmap(14, 14))
+                c_name = QLabel(c["name"])
+                c_name.setStyleSheet("font-size: 12px; font-weight: 600;")
+                is_on = bool(c.get("is_active"))
+                pill = QLabel("Online" if is_on else "Offline")
+                pill.setStyleSheet(
+                    "background-color: #064E3B; color: #34D399; border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                    if is_on
+                    else "background-color: #7F1D1D; color: #FCA5A5; border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                )
+                rh.addWidget(c_icon)
+                rh.addWidget(c_name)
+                rh.addStretch()
+                rh.addWidget(pill)
+                self.cam_health_layout.addWidget(row_w)
+
+        now_t = datetime.now().strftime("%I:%M:%S %p")
+        self.cam_sync_lbl.setText(f"Last sync: {now_t}")
+        self.logs_box.setText(
+            f"● Database connected  ({now_t} · Sync completed)\n"
+            f"● {cam_count} active camera(s) monitored · {len(recent_alerts)} recent alert(s)"
+        )
 
 
 class AlertsView(QWidget):
@@ -364,12 +536,43 @@ class SettingsView(QWidget):
     def __init__(self) -> None:
         super().__init__()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 20)
-        layout.setSpacing(16)
+        layout.setContentsMargins(20, 14, 20, 20)
+        layout.setSpacing(14)
 
+        # Top Header Bar
+        top_hdr = QHBoxLayout()
+        hdr_left = QVBoxLayout()
+        hdr_left.setSpacing(2)
+        h_title = QLabel("Alert Monitor Dashboard")
+        h_title.setObjectName("SectionTitle")
+        h_title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        h_sub = QLabel("Real-time monitoring and alert management")
+        h_sub.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        hdr_left.addWidget(h_title)
+        hdr_left.addWidget(h_sub)
+        top_hdr.addLayout(hdr_left)
+        top_hdr.addStretch()
+
+        self.live_pill = QLabel("●  Live")
+        hdr_row = QHBoxLayout()
+        hdr_icon = QLabel()
+        hdr_icon.setFixedSize(38, 38)
+        hdr_icon.setAlignment(Qt.AlignCenter)
+        hdr_icon.setStyleSheet("background-color: #1D4ED8; border-radius: 19px;")
+        hdr_icon.setPixmap(qta.icon("fa5s.cog", color="white").pixmap(18, 18))
+        hdr_txt = QVBoxLayout()
+        hdr_txt.setSpacing(2)
         title = QLabel("Settings")
         title.setObjectName("SectionTitle")
-        layout.addWidget(title)
+        sub = QLabel("Configure your application preferences and monitoring options")
+        sub.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        hdr_txt.addWidget(title)
+        hdr_txt.addWidget(sub)
+        hdr_row.addWidget(hdr_icon)
+        hdr_row.addSpacing(10)
+        hdr_row.addLayout(hdr_txt)
+        hdr_row.addStretch()
+        layout.addLayout(hdr_row)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(16)
@@ -424,12 +627,14 @@ class SettingsView(QWidget):
         tg_col1.addWidget(QLabel("Telegram ID"))
         self.tg_id_input = QLineEdit(tg_id)
         self.tg_id_input.setPlaceholderText("Enter Telegram Bot Token / ID")
+        self.tg_id_input.addAction(qta.icon("fa5s.paper-plane", color="#38BDF8"), QLineEdit.LeadingPosition)
         tg_col1.addWidget(self.tg_id_input)
 
         tg_col2 = QVBoxLayout()
         tg_col2.addWidget(QLabel("Telegram Chat ID"))
         self.tg_chat_input = QLineEdit(tg_chat)
         self.tg_chat_input.setPlaceholderText("Enter Chat ID")
+        self.tg_chat_input.addAction(qta.icon("fa5s.comment-dots", color="#38BDF8"), QLineEdit.LeadingPosition)
         tg_col2.addWidget(self.tg_chat_input)
 
         tg_row.addLayout(tg_col1)
@@ -462,13 +667,16 @@ class SettingsView(QWidget):
 
         db_btns = QHBoxLayout()
         db_btns.addStretch()
-        report_btn = QPushButton("📄  Download Report")
+        report_btn = QPushButton(" Download Report")
+        report_btn.setIcon(qta.icon("fa5s.download", color="#C6D8FF"))
         report_btn.setObjectName("SecondaryButton")
         report_btn.setCursor(Qt.PointingHandCursor)
         report_btn.clicked.connect(self._download_report)
-        test_btn = QPushButton("Test Connection")
+        test_btn = QPushButton(" Test Connection")
+        test_btn.setIcon(qta.icon("fa5s.plug", color="#C6D8FF"))
         test_btn.setObjectName("SecondaryButton")
-        save_db_btn = QPushButton("Save Changes")
+        save_db_btn = QPushButton(" Save Changes")
+        save_db_btn.setIcon(qta.icon("fa5s.save", color="#FFFFFF"))
         save_db_btn.setObjectName("PrimaryButton")
         save_db_btn.clicked.connect(self._save_telegram_config)
         db_btns.addWidget(report_btn)
@@ -488,7 +696,12 @@ class SettingsView(QWidget):
         det_title.setObjectName("SectionTitle")
         det_hdr.addWidget(det_title)
         det_hdr.addStretch()
-        det_hdr.addWidget(QLabel("Cameras Linked"))
+        cam_linked_pill = QLabel("●  Camera Linked")
+        cam_linked_pill.setStyleSheet(
+            "background-color: #064E3B; color: #34D399; border: 1px solid #059669; "
+            "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+        )
+        det_hdr.addWidget(cam_linked_pill)
         det_layout.addLayout(det_hdr)
 
         det_scroll = QScrollArea()
@@ -503,14 +716,17 @@ class SettingsView(QWidget):
 
         fire_val = db.get_fire_threshold()
         self._sliders = {}
-        for label_text, default_val in [
-            ("Fire & Smoke Detection", fire_val),
-            ("Camera Tampering Detection", 78),
-            ("Restricted Area Detection", 80),
+        for label_text, default_val, icon_name, icon_color in [
+            ("Fire & Smoke Detection", fire_val, "fa5s.fire", "#F97316"),
+            ("Camera Tampering Detection", 78, "fa5s.video", "#60A5FA"),
+            ("Restricted Area Detection", 80, "fa5s.ban", "#F87171"),
         ]:
             row = QHBoxLayout()
-            chk = QCheckBox(label_text)
+            chk = QCheckBox()
             chk.setChecked(True)
+            t_icon = QLabel()
+            t_icon.setPixmap(qta.icon(icon_name, color=icon_color).pixmap(16, 16))
+            t_lbl = QLabel(label_text)
             slider = QSlider(Qt.Horizontal)
             slider.setRange(10, 100)
             slider.setValue(default_val)
@@ -521,7 +737,9 @@ class SettingsView(QWidget):
             spin.setFixedWidth(70)
             slider.valueChanged.connect(spin.setValue)
             spin.valueChanged.connect(slider.setValue)
-            row.addWidget(chk, stretch=3)
+            row.addWidget(chk)
+            row.addWidget(t_icon)
+            row.addWidget(t_lbl, stretch=3)
             row.addWidget(slider, stretch=4)
             row.addWidget(spin)
             det_rows_layout.addLayout(row)
@@ -533,11 +751,13 @@ class SettingsView(QWidget):
 
         det_btns = QHBoxLayout()
         det_btns.addStretch()
-        reset_btn = QPushButton("Reset Defaults")
+        reset_btn = QPushButton(" Reset Defaults")
+        reset_btn.setIcon(qta.icon("fa5s.undo", color="#C6D8FF"))
         reset_btn.setObjectName("SecondaryButton")
         reset_btn.setCursor(Qt.PointingHandCursor)
         reset_btn.clicked.connect(self._reset_thresholds)
-        save_det_btn = QPushButton("Save Thresholds")
+        save_det_btn = QPushButton(" Save Thresholds")
+        save_det_btn.setIcon(qta.icon("fa5s.check", color="#FFFFFF"))
         save_det_btn.setObjectName("PrimaryButton")
         save_det_btn.clicked.connect(self._save_thresholds)
         det_btns.addWidget(reset_btn)
@@ -558,7 +778,8 @@ class SettingsView(QWidget):
         s_hdr = QHBoxLayout()
         s_title = QLabel("🔊  Sound Configuration")
         s_title.setObjectName("SectionTitle")
-        save_sound_btn = QPushButton("Save Sound Settings")
+        save_sound_btn = QPushButton(" Save Sound Settings")
+        save_sound_btn.setIcon(qta.icon("fa5s.check", color="#FFFFFF"))
         save_sound_btn.setObjectName("PrimaryButton")
         save_sound_btn.setCursor(Qt.PointingHandCursor)
         save_sound_btn.clicked.connect(self._save_sound_settings)

@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -27,7 +27,8 @@ class AlertDetailModal(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
 
         title = QLabel(f"{alert['alert_type']} ({alert['status']})")
-        title.setStyleSheet("font-size: 18px; font-weight: 700; color: #0F172A;")
+        title.setObjectName("SectionTitle")
+        title.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(title)
 
         card = QFrame()
@@ -134,6 +135,14 @@ class AlertPopup(QDialog):
 
         if duration_sec > 0:
             QTimer.singleShot(duration_sec * 1000, self.close)
+
+        self.setWindowOpacity(0.0)
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_anim.setDuration(220)
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_anim.start()
 
     def mousePressEvent(self, event) -> None:
         self.close()
