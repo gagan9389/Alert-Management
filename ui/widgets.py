@@ -369,14 +369,22 @@ class ApplicationStatusCard(QFrame):
 
             if ok:
                 eye_btn = QPushButton("")
-                eye_btn.setIcon(_make_eye_icon())
-                eye_btn.setIconSize(QSize(18, 18))
+                eye_btn.setIcon(qta.icon("fa5s.eye", color="#F8FAFC"))
+                eye_btn.setIconSize(QSize(16, 16))
                 eye_btn.setObjectName("SecondaryButton")
                 eye_btn.setStyleSheet("padding: 2px;")
-                eye_btn.setToolTip("Show Application Window")
+                eye_btn.setToolTip("Show / Hide Application Window")
                 eye_btn.setCursor(Qt.PointingHandCursor)
                 eye_btn.setFixedSize(34, 30)
-                eye_btn.clicked.connect(lambda _=False, aid=app_id: self.focus_app_requested.emit(aid))
+                eye_btn.setProperty("showing", False)
+
+                def _on_eye(_=False, aid=app_id, b=eye_btn):
+                    showing = not bool(b.property("showing"))
+                    b.setProperty("showing", showing)
+                    b.setIcon(qta.icon("fa5s.eye-slash" if showing else "fa5s.eye", color="#F8FAFC"))
+                    self.focus_app_requested.emit(aid)
+
+                eye_btn.clicked.connect(_on_eye)
                 h.addWidget(eye_btn)
         self.rows_layout.addWidget(row)
 

@@ -434,6 +434,8 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         if not ok:
             QMessageBox.warning(self, "Application Control", msg)
+        elif action == "start":
+            QMessageBox.information(self, "Application Control", f"{msg}\nApplication started in background.")
         self.refresh_all()
 
     def _on_focus_application(self, app_id: int) -> None:

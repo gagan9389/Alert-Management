@@ -327,19 +327,18 @@ class DashboardView(QWidget):
 
         self._last_recent_sig = None
         self._last_recent_alerts = []
+        self._last_app_names = []
 
     def _make_mini_kpi(self, parent_layout: QHBoxLayout, title: str, color: str) -> QLabel:
         box = QFrame()
-        box.setStyleSheet(
-            "background-color: rgba(15, 23, 42, 140); border: 1px solid #1E293B; border-radius: 10px;"
-        )
+        box.setObjectName("MiniKPIBox")
         v = QVBoxLayout(box)
         v.setContentsMargins(12, 8, 12, 8)
         v.setSpacing(2)
         t_lbl = QLabel(title)
-        t_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        t_lbl.setObjectName("MiniKPITitle")
         val_lbl = QLabel("0")
-        val_lbl.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {color};")
+        val_lbl.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {color}; background: transparent; border: none;")
         v.addWidget(t_lbl)
         v.addWidget(val_lbl)
         parent_layout.addWidget(box, 1)
@@ -373,6 +372,17 @@ class DashboardView(QWidget):
         self.resolved_card.set_value(kpis["resolved"])
         self.pending_card.set_value(kpis["pending"])
 
+        app_names = [a["name"] for a in apps]
+        if app_names != self._last_app_names:
+            self._last_app_names = app_names
+            cur_sel = self.recent_app_filter.currentText()
+            self.recent_app_filter.blockSignals(True)
+            self.recent_app_filter.clear()
+            self.recent_app_filter.addItems(["All Applications"] + app_names)
+            idx = self.recent_app_filter.findText(cur_sel)
+            self.recent_app_filter.setCurrentIndex(idx if idx >= 0 else 0)
+            self.recent_app_filter.blockSignals(False)
+
         self._last_recent_alerts = recent_alerts
         self._render_recent_table()
         self.app_status_card.update_status(apps, db_ok, cam_count, kpis["active"])
@@ -401,7 +411,7 @@ class DashboardView(QWidget):
                 c_icon.setStyleSheet("background-color: #172554; border: 1px solid #1D4ED8; border-radius: 7px;")
                 c_icon.setPixmap(qta.icon("fa5s.video", color="#60A5FA").pixmap(14, 14))
                 c_name = QLabel(c["name"])
-                c_name.setStyleSheet("font-size: 12px; font-weight: 600;")
+                c_name.setObjectName("AppStatusName")
                 is_on = bool(c.get("is_active"))
                 pill = QLabel("Online" if is_on else "Offline")
                 pill.setStyleSheet(
@@ -613,7 +623,8 @@ class SettingsView(QWidget):
         col_prof = QVBoxLayout()
         col_prof.addWidget(QLabel("Active Application Profile"))
         self.prof_combo = QComboBox()
-        self.prof_combo.addItems(["Fire & Smoke Detection", "Camera Tampering", "Restricted Area Detection", "All Modules"])
+        app_names = [a["name"] for a in DatabaseManager().get_applications()]
+        self.prof_combo.addItems(app_names + ["All Modules"])
         col_prof.addWidget(self.prof_combo)
 
         row_2.addLayout(col_sync)

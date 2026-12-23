@@ -3,6 +3,8 @@ import ctypes
 from datetime import datetime
 import os
 import subprocess
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import mysql.connector
 import psutil
@@ -301,7 +303,7 @@ class DatabaseManager:
                 for row in cur.fetchall():
                     all_cams.append({
                         "app": app_name,
-                        "name": f"{row['cameName']} ({app_name})",
+                        "name": row["cameName"],
                         "location": row.get("location") or "",
                         "is_active": int(row.get("status") or 0) == 1,
                     })
@@ -394,10 +396,51 @@ class DatabaseManager:
                         (app["id"],),
                     )
 
+    def _find_app_pids(self, pid: Optional[int], process_match: str) -> set:
+        target_pids = set()
+        if pid:
+            target_pids.add(int(pid))
+        needle = (process_match or "").strip().lower()
+        if needle:
+            for proc in psutil.process_iter(["pid", "name"]):
+                try:
+                    if needle in (proc.info.get("name") or "").lower():
+                        target_pids.add(proc.info["pid"])
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        return target_pids
+
+    def _hide_app_windows_async(self, pid: int, process_match: str) -> None:
+        """Poll briefly after launch and hide the app's window from the taskbar."""
+        def _worker():
+            user32 = ctypes.windll.user32
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_APPWINDOW = 0x00040000
+            for _ in range(30):
+                time.sleep(0.5)
+                pids = self._find_app_pids(pid, process_match)
+                if not pids:
+                    continue
+
+                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+                def _cb(hwnd, _lparam):
+                    p = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+                    if p.value in pids and user32.GetWindowTextLengthW(hwnd) > 0:
+                        user32.ShowWindow(hwnd, 0)  # SW_HIDE
+                        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+                    return True
+
+                user32.EnumWindows(_cb, 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def start_application(self, app_id: int) -> Tuple[bool, str]:
         """Launch an application using its configured launch_cmd and working_dir."""
         with self.cursor() as cur:
-            cur.execute("SELECT name, launch_cmd, working_dir FROM applications WHERE id = %s", (app_id,))
+            cur.execute("SELECT name, launch_cmd, working_dir, process_match FROM applications WHERE id = %s", (app_id,))
             app = cur.fetchone()
         if not app or not (app.get("launch_cmd") or "").strip():
             return False, "No launch_cmd configured in alert_monitor.applications for this app."
@@ -408,12 +451,19 @@ class DatabaseManager:
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 0  # SW_HIDE: run in background without showing on taskbar
-            proc = subprocess.Popen(cmd, cwd=cwd, shell=True, startupinfo=si)
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                shell=True,
+                startupinfo=si,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
             with self.cursor() as cur:
                 cur.execute(
                     "UPDATE applications SET status = 'Running', pid = %s, last_heartbeat = NOW() WHERE id = %s",
                     (proc.pid, app_id),
                 )
+            self._hide_app_windows_async(proc.pid, app.get("process_match") or "")
             return True, f"Started {app['name']} (PID {proc.pid})"
         except Exception as exc:
             return False, f"Failed to start {app['name']}: {exc}"
@@ -482,7 +532,13 @@ class DatabaseManager:
         def _enum_cb(hwnd, _lparam):
             pid = ctypes.c_ulong()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if pid.value in target_pids and user32.GetWindowTextLengthW(hwnd) > 0:
+            length = user32.GetWindowTextLengthW(hwnd)
+            if pid.value in target_pids and length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value.strip()
+                if title in ("QTrayIconMessageWindow", "Default IME", "MSCTFIME UI", "CicMarshalWnd"):
+                    return True
                 found_hwnd.append(hwnd)
                 return False
             return True
@@ -490,6 +546,15 @@ class DatabaseManager:
         user32.EnumWindows(_enum_cb, 0)
         if found_hwnd:
             hwnd = found_hwnd[0]
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_APPWINDOW = 0x00040000
+            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if user32.IsWindowVisible(hwnd):
+                user32.ShowWindow(hwnd, 0)  # SW_HIDE
+                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+                return True, f"Hidden {app['name']}"
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW)
             user32.ShowWindow(hwnd, 5)  # SW_SHOW
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
             user32.SetForegroundWindow(hwnd)
@@ -732,7 +797,7 @@ class DatabaseManager:
                     ts = d.get("FullDateTime") or datetime.now()
 
                     snap_path = d.get("snap_path")
-                    if not snap_path and d.get("snapshot"):
+                    if (not snap_path or not os.path.isfile(snap_path)) and d.get("snapshot"):
                         os.makedirs("snapshots", exist_ok=True)
                         snap_path = os.path.join("snapshots", f"{source_db}_{d['id']}.jpg")
                         with open(snap_path, "wb") as f:

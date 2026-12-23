@@ -21,6 +21,7 @@ class AlertDetailModal(QDialog):
         self.alert = alert
         self.setWindowTitle(f"Alert #{alert['id']} — {alert['alert_type']}")
         self.setMinimumWidth(460)
+        self.setStyleSheet("QDialog { background-color: #080F1E; }")
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -32,8 +33,9 @@ class AlertDetailModal(QDialog):
         layout.addWidget(title)
 
         card = QFrame()
-        card.setStyleSheet("background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;")
+        card.setObjectName("PanelCard")
         card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(6)
 
         ts = alert["timestamp"].strftime("%d-%m-%Y %I:%M:%S %p")
@@ -45,7 +47,7 @@ class AlertDetailModal(QDialog):
         ]:
             row = QLabel(f"<b>{label}:</b> {val}")
             row.setWordWrap(True)
-            row.setStyleSheet("font-size: 13px; color: #334155;")
+            row.setStyleSheet("font-size: 13px; color: #E2E8F0; background: transparent; border: none;")
             card_layout.addWidget(row)
 
         layout.addWidget(card)

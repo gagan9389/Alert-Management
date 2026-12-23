@@ -99,6 +99,19 @@ QLabel#AppStatusFooter {
     padding-top: 10px;
 }
 
+QFrame#MiniKPIBox {
+    background-color: #F1F5F9;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+}
+
+QLabel#MiniKPITitle {
+    font-size: 11px;
+    color: #475569;
+    background: transparent;
+    border: none;
+}
+
 QFrame#KPICard_active {
     background-color: #FEE2E2;
     border: 1px solid #FECACA;
@@ -366,6 +379,19 @@ QLabel#AppStatusFooter {
     font-weight: 600;
     border-top: 1px solid #334155;
     padding-top: 10px;
+}
+
+QFrame#MiniKPIBox {
+    background-color: rgba(15, 23, 42, 140);
+    border: 1px solid #1E293B;
+    border-radius: 10px;
+}
+
+QLabel#MiniKPITitle {
+    font-size: 11px;
+    color: #94A3B8;
+    background: transparent;
+    border: none;
 }
 
 QFrame#KPICard_active {
