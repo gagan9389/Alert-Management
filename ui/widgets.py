@@ -259,6 +259,8 @@ class ApplicationStatusCard(QFrame):
 
     toggle_app_requested = Signal(int, str)
     focus_app_requested = Signal(int)
+    add_app_requested = Signal()
+    remove_app_requested = Signal(int, str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -275,8 +277,14 @@ class ApplicationStatusCard(QFrame):
             "background-color: #064E3B; color: #34D399; border: 1px solid #059669; "
             "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
         )
+        add_btn = create_button("Add", "start", "plus", self.add_app_requested.emit)
+        add_btn.setObjectName("PrimaryButton")
+        add_btn.setStyleSheet("padding: 2px 10px;")
+        add_btn.setFixedHeight(26)
+
         hdr.addWidget(title)
         hdr.addStretch()
+        hdr.addWidget(add_btn)
         hdr.addWidget(self.online_pill)
         layout.addLayout(hdr)
 
@@ -386,6 +394,17 @@ class ApplicationStatusCard(QFrame):
 
                 eye_btn.clicked.connect(_on_eye)
                 h.addWidget(eye_btn)
+
+            del_btn = QPushButton("")
+            del_btn.setIcon(qta.icon("fa5s.trash", color="#F87171"))
+            del_btn.setIconSize(QSize(13, 13))
+            del_btn.setObjectName("SecondaryButton")
+            del_btn.setStyleSheet("padding: 2px;")
+            del_btn.setToolTip(f"Remove {name}")
+            del_btn.setCursor(Qt.PointingHandCursor)
+            del_btn.setFixedSize(30, 30)
+            del_btn.clicked.connect(lambda _=False, aid=app_id, n=name: self.remove_app_requested.emit(aid, n))
+            h.addWidget(del_btn)
         self.rows_layout.addWidget(row)
 
 

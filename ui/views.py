@@ -1,6 +1,9 @@
 import base64
+import ctypes
 from datetime import datetime
 import os
+import threading
+import winsound
 from PySide6.QtCore import QDate, QSize, Qt, Signal
 from PySide6.QtGui import QPixmap, QTextDocument
 import qtawesome as qta
@@ -147,6 +150,8 @@ class DashboardView(QWidget):
     mark_all_read_requested = Signal()
     toggle_app_requested = Signal(int, str)
     focus_app_requested = Signal(int)
+    add_app_requested = Signal()
+    remove_app_requested = Signal(int, str)
     fullscreen_requested = Signal()
     theme_toggle_requested = Signal()
 
@@ -169,34 +174,6 @@ class DashboardView(QWidget):
         hdr_left.addWidget(h_sub)
         top_hdr.addLayout(hdr_left)
         top_hdr.addStretch()
-
-        self.live_pill = QLabel("●  Live")
-        self.live_pill.setStyleSheet("color: #22C55E; font-size: 13px; font-weight: 700;")
-        self.hdr_time_lbl = QLabel(datetime.now().strftime("%d %b %Y, %I:%M %p"))
-        self.hdr_time_lbl.setObjectName("LastSyncLabel")
-        top_hdr.addWidget(self.live_pill)
-        top_hdr.addSpacing(10)
-        top_hdr.addWidget(QLabel("|"))
-        top_hdr.addSpacing(10)
-        top_hdr.addWidget(self.hdr_time_lbl)
-        top_hdr.addSpacing(10)
-
-        for icon_name, tip, slot in [
-            ("fa5s.bell", "View Alerts", self.view_all_requested.emit),
-            ("fa5s.expand", "Toggle Fullscreen", self.fullscreen_requested.emit),
-            ("fa5s.sun", "Toggle Light / Dark Theme", self.theme_toggle_requested.emit),
-        ]:
-            ibtn = QPushButton()
-            ibtn.setObjectName("SecondaryButton")
-            ibtn.setFixedSize(36, 36)
-            ibtn.setIcon(qta.icon(icon_name, color="#64748B"))
-            ibtn.setIconSize(QSize(16, 16))
-            ibtn.setToolTip(tip)
-            ibtn.setCursor(Qt.PointingHandCursor)
-            ibtn.setFocusPolicy(Qt.NoFocus)
-            ibtn.clicked.connect(slot)
-            top_hdr.addWidget(ibtn)
-
         layout.addLayout(top_hdr)
 
         # KPI Row
@@ -219,6 +196,8 @@ class DashboardView(QWidget):
         self.app_status_card = ApplicationStatusCard()
         self.app_status_card.toggle_app_requested.connect(self.toggle_app_requested.emit)
         self.app_status_card.focus_app_requested.connect(self.focus_app_requested.emit)
+        self.app_status_card.add_app_requested.connect(self.add_app_requested.emit)
+        self.app_status_card.remove_app_requested.connect(self.remove_app_requested.emit)
 
         mid_row.addWidget(self.live_alert_card, stretch=6)
         mid_row.addWidget(self.app_status_card, stretch=4)
@@ -366,7 +345,6 @@ class DashboardView(QWidget):
             )
 
     def refresh(self, kpis: dict, recent_alerts: list, apps: list, db_ok: bool, cam_count: int, latest_active, cameras: list = None) -> None:
-        self.hdr_time_lbl.setText(datetime.now().strftime("%d %b %Y, %I:%M %p"))
         self.active_card.set_value(kpis["active"])
         self.total_card.set_value(kpis["total"])
         self.resolved_card.set_value(kpis["resolved"])
@@ -674,6 +652,20 @@ class SettingsView(QWidget):
         icon_row.addWidget(self.icon_path_input, stretch=1)
         icon_row.addWidget(browse_icon_btn)
         db_layout.addLayout(icon_row)
+
+        db_layout.addWidget(QLabel("Model File (model_path)"))
+        model_row = QHBoxLayout()
+        model_row.setSpacing(10)
+        self.model_path_input = QLineEdit(db.get_model_path())
+        self.model_path_input.setPlaceholderText("Select model file (.pt, .onnx, .engine, .weights)")
+        browse_model_btn = QPushButton("📁  Upload Model")
+        browse_model_btn.setObjectName("SecondaryButton")
+        browse_model_btn.setCursor(Qt.PointingHandCursor)
+        browse_model_btn.setFixedHeight(34)
+        browse_model_btn.clicked.connect(self._browse_model)
+        model_row.addWidget(self.model_path_input, stretch=1)
+        model_row.addWidget(browse_model_btn)
+        db_layout.addLayout(model_row)
         db_layout.addStretch()
 
         db_btns = QHBoxLayout()
@@ -686,6 +678,8 @@ class SettingsView(QWidget):
         test_btn = QPushButton(" Test Connection")
         test_btn.setIcon(qta.icon("fa5s.plug", color="#C6D8FF"))
         test_btn.setObjectName("SecondaryButton")
+        test_btn.setCursor(Qt.PointingHandCursor)
+        test_btn.clicked.connect(self._test_connection)
         save_db_btn = QPushButton(" Save Changes")
         save_db_btn.setIcon(qta.icon("fa5s.save", color="#FFFFFF"))
         save_db_btn.setObjectName("PrimaryButton")
@@ -721,42 +715,10 @@ class SettingsView(QWidget):
         det_scroll.setFrameShape(QFrame.NoFrame)
         det_container = QWidget()
         det_container.setObjectName("AppStatusContainer")
-        det_rows_layout = QVBoxLayout(det_container)
-        det_rows_layout.setContentsMargins(0, 4, 6, 4)
-        det_rows_layout.setSpacing(10)
-
-        fire_val = db.get_fire_threshold()
+        self._det_rows_layout = QVBoxLayout(det_container)
+        self._det_rows_layout.setContentsMargins(0, 4, 6, 4)
+        self._det_rows_layout.setSpacing(10)
         self._sliders = {}
-        for label_text, default_val, icon_name, icon_color in [
-            ("Fire & Smoke Detection", fire_val, "fa5s.fire", "#F97316"),
-            ("Camera Tampering Detection", 78, "fa5s.video", "#60A5FA"),
-            ("Restricted Area Detection", 80, "fa5s.ban", "#F87171"),
-        ]:
-            row = QHBoxLayout()
-            chk = QCheckBox()
-            chk.setChecked(True)
-            t_icon = QLabel()
-            t_icon.setPixmap(qta.icon(icon_name, color=icon_color).pixmap(16, 16))
-            t_lbl = QLabel(label_text)
-            slider = QSlider(Qt.Horizontal)
-            slider.setRange(10, 100)
-            slider.setValue(default_val)
-            spin = QSpinBox()
-            spin.setRange(10, 100)
-            spin.setSuffix("%")
-            spin.setValue(default_val)
-            spin.setFixedWidth(70)
-            slider.valueChanged.connect(spin.setValue)
-            spin.valueChanged.connect(slider.setValue)
-            row.addWidget(chk)
-            row.addWidget(t_icon)
-            row.addWidget(t_lbl, stretch=3)
-            row.addWidget(slider, stretch=4)
-            row.addWidget(spin)
-            det_rows_layout.addLayout(row)
-            self._sliders[label_text] = slider
-
-        det_rows_layout.addStretch()
         det_scroll.setWidget(det_container)
         det_layout.addWidget(det_scroll, stretch=1)
 
@@ -805,12 +767,96 @@ class SettingsView(QWidget):
         s_scroll.setFrameShape(QFrame.NoFrame)
         s_container = QWidget()
         s_container.setObjectName("AppStatusContainer")
-        s_rows_layout = QVBoxLayout(s_container)
-        s_rows_layout.setContentsMargins(0, 4, 6, 4)
-        s_rows_layout.setSpacing(8)
-
+        self._s_rows_layout = QVBoxLayout(s_container)
+        self._s_rows_layout.setContentsMargins(0, 4, 6, 4)
+        self._s_rows_layout.setSpacing(8)
         self._sound_rows = {}
-        for app in db.get_applications():
+        s_scroll.setWidget(s_container)
+        s_layout.addWidget(s_scroll)
+
+        self.refresh_apps()
+
+        opts_row = QHBoxLayout()
+        opts_row.setSpacing(24)
+        chime_chk = QCheckBox("Audible Desktop Siren (auto-stops after 5 mins)")
+        chime_chk.setChecked(True)
+        arch_chk = QCheckBox("Auto-Snapshot Archiving (24h retention)")
+        arch_chk.setChecked(True)
+        opts_row.addWidget(chime_chk)
+        opts_row.addWidget(arch_chk)
+        opts_row.addStretch()
+        s_layout.addLayout(opts_row)
+
+        layout.addWidget(sound_card, stretch=2)
+
+    @staticmethod
+    def _clear_layout(layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+            elif item.layout() is not None:
+                SettingsView._clear_layout(item.layout())
+
+    def refresh_apps(self) -> None:
+        """Rebuild Threshold Configuration, Active Application Profile, and Sound Configuration from DB."""
+        db = DatabaseManager()
+        apps = db.get_applications()
+
+        # 1. Active Application Profile dropdown
+        cur_prof = self.prof_combo.currentText()
+        self.prof_combo.clear()
+        app_names = [a["name"] for a in apps]
+        self.prof_combo.addItems(app_names + ["All Modules"])
+        if cur_prof in app_names or cur_prof == "All Modules":
+            self.prof_combo.setCurrentText(cur_prof)
+
+        # 2. Threshold Configuration rows
+        self._clear_layout(self._det_rows_layout)
+        self._sliders = {}
+        fire_val = db.get_fire_threshold()
+        for app in apps:
+            label_text = app["name"]
+            lname = label_text.lower()
+            if "fire" in lname or "smoke" in lname:
+                icon_name, icon_color, default_val = "fa5s.fire", "#F97316", fire_val
+            elif "tamper" in lname or "camera" in lname:
+                icon_name, icon_color, default_val = "fa5s.video", "#60A5FA", 78
+            elif "restrict" in lname:
+                icon_name, icon_color, default_val = "fa5s.ban", "#F87171", 80
+            else:
+                icon_name, icon_color, default_val = "fa5s.shield-alt", "#38BDF8", 50
+
+            row = QHBoxLayout()
+            chk = QCheckBox()
+            chk.setChecked(True)
+            t_icon = QLabel()
+            t_icon.setPixmap(qta.icon(icon_name, color=icon_color).pixmap(16, 16))
+            t_lbl = QLabel(label_text)
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(10, 100)
+            slider.setValue(default_val)
+            spin = QSpinBox()
+            spin.setRange(10, 100)
+            spin.setSuffix("%")
+            spin.setValue(default_val)
+            spin.setFixedWidth(70)
+            slider.valueChanged.connect(spin.setValue)
+            spin.valueChanged.connect(slider.setValue)
+            row.addWidget(chk)
+            row.addWidget(t_icon)
+            row.addWidget(t_lbl, stretch=3)
+            row.addWidget(slider, stretch=4)
+            row.addWidget(spin)
+            self._det_rows_layout.addLayout(row)
+            self._sliders[label_text] = slider
+        self._det_rows_layout.addStretch()
+
+        # 3. Sound Configuration rows
+        self._clear_layout(self._s_rows_layout)
+        self._sound_rows = {}
+        for app in apps:
             row = QHBoxLayout()
             row.setSpacing(14)
             chk = QCheckBox(app["name"])
@@ -856,6 +902,16 @@ class SettingsView(QWidget):
             vol_lbl.setFixedWidth(36)
             vol_slider.valueChanged.connect(lambda v, l=vol_lbl: l.setText(f"{v}%"))
 
+            combo.view().setMouseTracking(True)
+
+            def _on_hover(idx, cb=combo, wi=wav_input, vs=vol_slider):
+                txt = cb.itemText(idx)
+                sound_val = wi.text().strip() if txt == "Custom WAV..." else txt
+                if sound_val:
+                    self._preview_sound(sound_val, vs.value())
+
+            combo.highlighted.connect(_on_hover)
+
             row.addWidget(chk)
             row.addWidget(combo)
             row.addWidget(wav_input, stretch=1)
@@ -863,25 +919,29 @@ class SettingsView(QWidget):
             row.addWidget(QLabel("Vol:"))
             row.addWidget(vol_slider)
             row.addWidget(vol_lbl)
-            s_rows_layout.addLayout(row)
+            self._s_rows_layout.addLayout(row)
             self._sound_rows[app["id"]] = (chk, combo, wav_input, vol_slider)
+        self._s_rows_layout.addStretch()
 
-        s_rows_layout.addStretch()
-        s_scroll.setWidget(s_container)
-        s_layout.addWidget(s_scroll)
+    def _preview_sound(self, sound_type: str, volume: int = 100) -> None:
+        """Play a short one-shot preview when hovering over a sound option."""
+        def _play() -> None:
+            try:
+                lvl = int((max(0, min(100, int(volume))) / 100.0) * 0xFFFF)
+                ctypes.windll.winmm.waveOutSetVolume(0, (lvl << 16) | lvl)
+                if sound_type == "Fast Beep":
+                    winsound.Beep(1200, 180)
+                elif sound_type == "System Chime":
+                    winsound.PlaySound("SystemHand", winsound.SND_ALIAS | winsound.SND_ASYNC)
+                elif sound_type.lower().endswith(".wav") and os.path.isfile(sound_type):
+                    winsound.PlaySound(sound_type, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                elif sound_type == "Siren (Two-Tone)":
+                    winsound.Beep(950, 180)
+                    winsound.Beep(650, 180)
+            except Exception:
+                pass
 
-        opts_row = QHBoxLayout()
-        opts_row.setSpacing(24)
-        chime_chk = QCheckBox("Audible Desktop Siren (auto-stops after 5 mins)")
-        chime_chk.setChecked(True)
-        arch_chk = QCheckBox("Auto-Snapshot Archiving (24h retention)")
-        arch_chk.setChecked(True)
-        opts_row.addWidget(chime_chk)
-        opts_row.addWidget(arch_chk)
-        opts_row.addStretch()
-        s_layout.addLayout(opts_row)
-
-        layout.addWidget(sound_card, stretch=2)
+        threading.Thread(target=_play, daemon=True).start()
 
     def _update_icon_preview(self, path: str) -> None:
         pm = QPixmap(path) if path else QPixmap()
@@ -904,14 +964,37 @@ class SettingsView(QWidget):
             else:
                 QMessageBox.warning(self, "Error", msg)
 
+    def _test_connection(self) -> None:
+        ok, msg = DatabaseManager().test_connection()
+        if ok:
+            QMessageBox.information(self, "Database Connection", f"Connected successfully!\n\n{msg}")
+        else:
+            QMessageBox.warning(self, "Database Connection Failed", f"Could not connect to database.\n\n{msg}")
+
+    def _browse_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Model File",
+            "",
+            "Model Files (*.pt *.onnx *.engine *.weights *.h5 *.pb *.bin);;All Files (*.*)",
+        )
+        if path:
+            self.model_path_input.setText(path)
+            ok, msg = DatabaseManager().update_model_path(path)
+            if ok:
+                QMessageBox.information(self, "Model Updated", msg)
+            else:
+                QMessageBox.warning(self, "Error", msg)
+
     def _save_telegram_config(self) -> None:
         db = DatabaseManager()
         ok1, msg1 = db.update_telegram_config(self.tg_id_input.text(), self.tg_chat_input.text())
         ok2, msg2 = db.update_icon_path(self.icon_path_input.text())
-        if ok1 and ok2:
-            QMessageBox.information(self, "Settings Saved", f"{msg1}\n{msg2}")
+        ok3, msg3 = db.update_model_path(self.model_path_input.text())
+        if ok1 and ok2 and ok3:
+            QMessageBox.information(self, "Settings Saved", f"{msg1}\n{msg2}\n{msg3}")
         else:
-            QMessageBox.warning(self, "Error", f"{msg1}\n{msg2}")
+            QMessageBox.warning(self, "Error", f"{msg1}\n{msg2}\n{msg3}")
 
     def _reset_thresholds(self) -> None:
         for slider in self._sliders.values():
@@ -1078,6 +1161,16 @@ class SoundConfigView(QWidget):
             vol_lbl = QLabel(f"{vol_val}%")
             vol_lbl.setFixedWidth(36)
             vol_slider.valueChanged.connect(lambda v, l=vol_lbl: l.setText(f"{v}%"))
+
+            combo.view().setMouseTracking(True)
+
+            def _on_hover(idx, cb=combo, wi=wav_input, vs=vol_slider):
+                txt = cb.itemText(idx)
+                sound_val = wi.text().strip() if txt == "Custom WAV..." else txt
+                if sound_val:
+                    self._preview_sound(sound_val, vs.value())
+
+            combo.highlighted.connect(_on_hover)
 
             row.addWidget(chk)
             row.addWidget(combo)

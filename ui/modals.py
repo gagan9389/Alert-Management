@@ -2,9 +2,11 @@ from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -152,7 +154,10 @@ class AlertPopup(QDialog):
 
     def _on_mark_read(self) -> None:
         self.mark_as_read_requested.emit(self.alert)
-        self.close()
+        try:
+            self.close()
+        except RuntimeError:
+            pass
 
 
 class ImagePreviewModal(QDialog):
@@ -243,3 +248,70 @@ class ConfirmMarkReadModal(QDialog):
     def _on_yes(self) -> None:
         self.reason_text = self.reason_input.toPlainText().strip()
         self.accept()
+
+
+class AddApplicationModal(QDialog):
+    """Modal to add a new detection application with its database and .exe path."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add Application")
+        self.setMinimumWidth(460)
+        self.setStyleSheet("QDialog { background-color: #080F1E; }")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+
+        title = QLabel("Add New Application")
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+
+        layout.addWidget(QLabel("Application Name"))
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("e.g., Crowd Detection")
+        layout.addWidget(self.name_input)
+
+        layout.addWidget(QLabel("Database Name"))
+        self.db_input = QLineEdit()
+        self.db_input.setPlaceholderText("e.g., talabira_crowd_detection")
+        layout.addWidget(self.db_input)
+
+        layout.addWidget(QLabel("Application Executable (.exe) Path"))
+        exe_row = QHBoxLayout()
+        self.exe_input = QLineEdit()
+        self.exe_input.setPlaceholderText("Select .exe file...")
+        browse_btn = QPushButton("Browse")
+        browse_btn.setObjectName("SecondaryButton")
+        browse_btn.setCursor(Qt.PointingHandCursor)
+        browse_btn.clicked.connect(self._browse_exe)
+        exe_row.addWidget(self.exe_input, stretch=1)
+        exe_row.addWidget(browse_btn)
+        layout.addLayout(exe_row)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.clicked.connect(self.reject)
+        add_btn = QPushButton("Add Application")
+        add_btn.setObjectName("PrimaryButton")
+        add_btn.setCursor(Qt.PointingHandCursor)
+        add_btn.clicked.connect(self.accept)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(add_btn)
+        layout.addLayout(btn_row)
+
+    def _browse_exe(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Application Executable", "", "Executables (*.exe);;All Files (*)"
+        )
+        if path:
+            self.exe_input.setText(path)
+
+    def get_values(self):
+        return (
+            self.name_input.text().strip(),
+            self.db_input.text().strip(),
+            self.exe_input.text().strip(),
+        )

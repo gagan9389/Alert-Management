@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 from config import ALERT_POPUP_SECONDS, APP_VERSION, DBConfig, SYNC_INTERVAL_MS
 from database import DatabaseManager
-from ui.modals import AlertDetailModal, AlertPopup
+from ui.modals import AddApplicationModal, AlertDetailModal, AlertPopup
 from ui.styles import APP_STYLESHEET, DARK_STYLESHEET, LIGHT_STYLESHEET
 from ui.views import AlertsView, DashboardView, SettingsView
 from ui.widgets import SidebarBackground
@@ -113,6 +113,48 @@ class MainWindow(QMainWindow):
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(0)
 
+        # Global Top Header Controls (visible on all tabs)
+        global_hdr = QWidget()
+        global_hdr_layout = QHBoxLayout(global_hdr)
+        global_hdr_layout.setContentsMargins(20, 10, 20, 0)
+        global_hdr_layout.setSpacing(8)
+        global_hdr_layout.addStretch()
+
+        self.global_live_pill = QLabel("●  Live")
+        self.global_live_pill.setStyleSheet("color: #22C55E; font-size: 13px; font-weight: 700;")
+        self.global_time_lbl = QLabel(datetime.now().strftime("%d %b %Y, %I:%M %p"))
+        self.global_time_lbl.setObjectName("LastSyncLabel")
+        global_hdr_layout.addWidget(self.global_live_pill)
+        global_hdr_layout.addSpacing(8)
+        global_hdr_layout.addWidget(QLabel("|"))
+        global_hdr_layout.addSpacing(8)
+        global_hdr_layout.addWidget(self.global_time_lbl)
+        global_hdr_layout.addSpacing(8)
+
+        for icon_name, tip, slot in [
+            ("fa5s.bell", "View Alerts", lambda: self._switch_page(1)),
+            ("fa5s.expand", "Toggle Fullscreen", self._toggle_fullscreen),
+            ("fa5s.sun", "Toggle Light / Dark Theme", self._toggle_theme),
+        ]:
+            ibtn = QPushButton()
+            ibtn.setObjectName("SecondaryButton")
+            ibtn.setFixedSize(36, 36)
+            ibtn.setIcon(qta.icon(icon_name, color="#64748B"))
+            ibtn.setIconSize(QSize(16, 16))
+            ibtn.setToolTip(tip)
+            ibtn.setCursor(Qt.PointingHandCursor)
+            ibtn.setFocusPolicy(Qt.NoFocus)
+            ibtn.clicked.connect(slot)
+            global_hdr_layout.addWidget(ibtn)
+
+        self._clock_timer = QTimer(self)
+        self._clock_timer.timeout.connect(
+            lambda: self.global_time_lbl.setText(datetime.now().strftime("%d %b %Y, %I:%M %p"))
+        )
+        self._clock_timer.start(15000)
+
+        right_col.addWidget(global_hdr)
+
         self.stack = QStackedWidget()
         self.dashboard_view = DashboardView()
         self.alerts_view = AlertsView()
@@ -132,6 +174,8 @@ class MainWindow(QMainWindow):
         self.dashboard_view.mark_all_read_requested.connect(self._on_mark_all_read)
         self.dashboard_view.toggle_app_requested.connect(self._on_toggle_application)
         self.dashboard_view.focus_app_requested.connect(self._on_focus_application)
+        self.dashboard_view.add_app_requested.connect(self._on_add_application)
+        self.dashboard_view.remove_app_requested.connect(self._on_remove_application)
         self.dashboard_view.fullscreen_requested.connect(self._toggle_fullscreen)
         self.dashboard_view.theme_toggle_requested.connect(self._toggle_theme)
         self.alerts_view.view_alert_requested.connect(self._open_alert_modal)
@@ -442,6 +486,49 @@ class MainWindow(QMainWindow):
         ok, msg = self.db.focus_application(app_id)
         if not ok:
             QMessageBox.warning(self, "Application Window", msg)
+
+    def _on_add_application(self) -> None:
+        modal = AddApplicationModal(self)
+        if modal.exec() != AddApplicationModal.Accepted:
+            return
+        name, db_name, exe_path = modal.get_values()
+        ok, msg = self.db.add_application(name, db_name, exe_path)
+        if ok:
+            self.db.config = DBConfig.from_env()
+            self.settings_view.refresh_apps()
+            QMessageBox.information(self, "Add Application", msg)
+            self.dashboard_view.app_status_card._last_status_sig = None
+            apps = self.db.get_applications()
+            kpis = self.db.get_kpis()
+            cam_count = self.db.get_camera_count()
+            self.dashboard_view.app_status_card.update_status(apps, True, cam_count, kpis["active"])
+            self.refresh_all()
+        else:
+            QMessageBox.warning(self, "Add Application", msg)
+
+    def _on_remove_application(self, app_id: int, app_name: str) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Confirm Remove Application",
+            f"Are you sure you want to remove '{app_name}' from the application and database?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        ok, msg = self.db.remove_application(app_id, app_name)
+        if ok:
+            self.db.config = DBConfig.from_env()
+            self.settings_view.refresh_apps()
+            self.dashboard_view.app_status_card._last_status_sig = None
+            apps = self.db.get_applications()
+            kpis = self.db.get_kpis()
+            cam_count = self.db.get_camera_count()
+            self.dashboard_view.app_status_card.update_status(apps, True, cam_count, kpis["active"])
+            QMessageBox.information(self, "Remove Application", msg)
+            self.refresh_all()
+        else:
+            QMessageBox.warning(self, "Remove Application", msg)
 
     def closeEvent(self, event) -> None:
         self._stop_siren()

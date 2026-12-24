@@ -275,6 +275,85 @@ class DatabaseManager:
                 (1 if enabled else 0, sound_type, max(0, min(100, int(volume))), app_id),
             )
 
+    def add_application(self, name: str, db_name: str, exe_path: str) -> Tuple[bool, str]:
+        """Insert a new application into alert_monitor.applications and append db_name:name to .env."""
+        if not name:
+            return False, "Application Name is required."
+
+        working_dir = os.path.dirname(exe_path) if exe_path else None
+        process_match = os.path.basename(exe_path) if exe_path else None
+
+        try:
+            with self.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO applications (name, status, launch_cmd, working_dir, process_match)
+                    VALUES (%s, 'Stopped', %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                        launch_cmd = VALUES(launch_cmd),
+                        working_dir = VALUES(working_dir),
+                        process_match = VALUES(process_match)
+                    """,
+                    (name, exe_path or None, working_dir, process_match),
+                )
+        except Error as exc:
+            return False, f"Database error: {exc.msg}"
+
+        if db_name:
+            env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+            try:
+                lines = []
+                if os.path.isfile(env_path):
+                    with open(env_path, "r", encoding="utf-8") as f:
+                        lines = f.read().splitlines()
+                entry = f"{db_name}:{name}"
+                updated = False
+                for i, line in enumerate(lines):
+                    if line.startswith("SOURCE_DATABASES="):
+                        val = line.split("=", 1)[1].strip()
+                        if db_name not in val:
+                            lines[i] = f"SOURCE_DATABASES={val},{entry}" if val else f"SOURCE_DATABASES={entry}"
+                        updated = True
+                        break
+                if not updated:
+                    lines.append(f"SOURCE_DATABASES={entry}")
+                with open(env_path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+            except OSError as exc:
+                return True, f"Added '{name}' to database, but failed to update .env: {exc}"
+
+        return True, f"Added application '{name}' successfully."
+
+    def remove_application(self, app_id: int, app_name: str) -> Tuple[bool, str]:
+        """Remove an application from alert_monitor.applications and .env SOURCE_DATABASES."""
+        try:
+            with self.cursor() as cur:
+                cur.execute("DELETE FROM applications WHERE id = %s", (app_id,))
+        except Error as exc:
+            return False, f"Database error: {exc.msg}"
+
+        env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+        if os.path.isfile(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+                for i, line in enumerate(lines):
+                    if line.startswith("SOURCE_DATABASES="):
+                        val = line.split("=", 1)[1].strip()
+                        kept = [
+                            item.strip()
+                            for item in val.split(",")
+                            if item.strip() and not item.strip().endswith(f":{app_name}")
+                        ]
+                        lines[i] = f"SOURCE_DATABASES={','.join(kept)}"
+                        break
+                with open(env_path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+            except OSError as exc:
+                return True, f"Removed '{app_name}' from database, but failed to update .env: {exc}"
+
+        return True, f"Removed application '{app_name}' successfully."
+
     def get_camera_count(self) -> int:
         with self.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS cnt FROM cameras WHERE is_active = 1")
@@ -364,27 +443,41 @@ class DatabaseManager:
             return cur.rowcount
 
     def update_application_statuses(self) -> None:
-        """Check local running processes against applications.process_match."""
+        """Check local running processes against applications.launch_cmd / process_match."""
         with self.cursor() as cur:
-            cur.execute("SELECT id, process_match FROM applications WHERE process_match IS NOT NULL AND process_match != ''")
+            cur.execute(
+                "SELECT id, process_match, launch_cmd FROM applications "
+                "WHERE (process_match IS NOT NULL AND process_match != '') "
+                "OR (launch_cmd IS NOT NULL AND launch_cmd != '')"
+            )
             apps = cur.fetchall()
 
         if not apps:
             return
 
+        running_exes = set()
         running_names = set()
-        for proc in psutil.process_iter(["name"]):
+        for proc in psutil.process_iter(["name", "exe"]):
             try:
                 name = proc.info.get("name")
+                exe = proc.info.get("exe")
                 if name:
                     running_names.add(name.lower())
+                if exe:
+                    running_exes.add(os.path.normpath(exe).lower())
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
 
         with self.cursor() as cur:
             for app in apps:
-                needle = app["process_match"].strip().lower()
-                is_running = any(needle in n for n in running_names)
+                cmd = (app.get("launch_cmd") or "").strip()
+                needle = (app.get("process_match") or "").strip().lower()
+                if cmd and cmd.lower().endswith(".exe"):
+                    norm_cmd = os.path.normpath(cmd).lower()
+                    is_running = norm_cmd in running_exes
+                else:
+                    is_running = bool(needle) and any(needle in n for n in running_names)
+
                 if is_running:
                     cur.execute(
                         "UPDATE applications SET status = 'Running', last_heartbeat = NOW() WHERE id = %s",
@@ -451,13 +544,22 @@ class DatabaseManager:
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 0  # SW_HIDE: run in background without showing on taskbar
-            proc = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                shell=True,
-                startupinfo=si,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
+            if cmd.lower().endswith(".exe"):
+                proc = subprocess.Popen(
+                    [cmd],
+                    cwd=cwd,
+                    shell=False,
+                    startupinfo=si,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            else:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=cwd,
+                    shell=True,
+                    startupinfo=si,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
             with self.cursor() as cur:
                 cur.execute(
                     "UPDATE applications SET status = 'Running', pid = %s, last_heartbeat = NOW() WHERE id = %s",
@@ -632,27 +734,140 @@ class DatabaseManager:
         return ("", "")
 
     def update_telegram_config(self, telegram_id: str, chat_id: str) -> Tuple[bool, str]:
-        """Update telegram_id and chat_id in talabira_fire_and_smoke_detection.model_config."""
+        """Update telegram_id and chat_id in model_config across all connected databases."""
+        self.config = DBConfig.from_env()
+        tid = telegram_id.strip()
+        cid = chat_id.strip()
+
+        source_dbs = []
+        for entry in (self.config.source_databases or ()):
+            db_name = entry[0] if isinstance(entry, (tuple, list)) else str(entry).split(":", 1)[0].strip()
+            if db_name and db_name not in source_dbs:
+                source_dbs.append(db_name)
+        if "talabira_fire_and_smoke_detection" not in source_dbs:
+            source_dbs.insert(0, "talabira_fire_and_smoke_detection")
+
+        updated = []
+        errors = []
+        for db_name in source_dbs:
+            try:
+                conn = mysql.connector.connect(
+                    host=self.config.host,
+                    port=self.config.port,
+                    user=self.config.user,
+                    password=self.config.password,
+                    database=db_name,
+                    connection_timeout=5,
+                )
+                cur = conn.cursor()
+                cur.execute("SHOW TABLES LIKE 'model_config'")
+                if not cur.fetchone():
+                    cur.close()
+                    conn.close()
+                    continue
+
+                for col in ("telegram_id", "chat_id"):
+                    cur.execute(f"SHOW COLUMNS FROM model_config LIKE '{col}'")
+                    if not cur.fetchone():
+                        cur.execute(f"ALTER TABLE model_config ADD COLUMN {col} VARCHAR(255) NULL")
+
+                cur.execute("SHOW COLUMNS FROM model_config LIKE 'is_active'")
+                has_is_active = cur.fetchone() is not None
+                if has_is_active:
+                    cur.execute(
+                        "UPDATE model_config SET telegram_id = %s, chat_id = %s WHERE is_active = 1",
+                        (tid, cid),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE model_config SET telegram_id = %s, chat_id = %s",
+                        (tid, cid),
+                    )
+                conn.commit()
+                cur.close()
+                conn.close()
+                updated.append(db_name)
+            except Error as exc:
+                errors.append(f"{db_name}: {exc.msg}")
+
+        if updated:
+            msg = f"Updated Telegram ID & Chat ID in {len(updated)} database(s): {', '.join(updated)}."
+            if errors:
+                msg += f" Skipped/Errors: {'; '.join(errors)}"
+            return True, msg
+        if errors:
+            return False, f"Failed to update Telegram config: {'; '.join(errors)}"
+        return False, "No connected databases with a model_config table were found."
+
+    def get_model_path(self, source_db: str = "talabira_fire_and_smoke_detection") -> str:
+        """Read model_path from model_config."""
         try:
             conn = mysql.connector.connect(
                 host=self.config.host,
                 port=self.config.port,
                 user=self.config.user,
                 password=self.config.password,
-                database="talabira_fire_and_smoke_detection",
+                database=source_db,
+                connection_timeout=5,
+            )
+            cur = conn.cursor(dictionary=True)
+            cur.execute("SHOW TABLES LIKE 'model_config'")
+            if not cur.fetchone():
+                cur.close()
+                conn.close()
+                return ""
+            cur.execute("SHOW COLUMNS FROM model_config LIKE 'model_path'")
+            if not cur.fetchone():
+                cur.close()
+                conn.close()
+                return ""
+            cur.execute("SHOW COLUMNS FROM model_config LIKE 'is_active'")
+            has_is_active = cur.fetchone() is not None
+            if has_is_active:
+                cur.execute("SELECT model_path FROM model_config WHERE is_active = 1 ORDER BY id LIMIT 1")
+            else:
+                cur.execute("SELECT model_path FROM model_config ORDER BY id LIMIT 1")
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if row and row.get("model_path"):
+                return str(row["model_path"])
+        except Error:
+            pass
+        return ""
+
+    def update_model_path(self, model_path: str, source_db: str = "talabira_fire_and_smoke_detection") -> Tuple[bool, str]:
+        """Update model_path in model_config."""
+        try:
+            conn = mysql.connector.connect(
+                host=self.config.host,
+                port=self.config.port,
+                user=self.config.user,
+                password=self.config.password,
+                database=source_db,
                 connection_timeout=5,
             )
             cur = conn.cursor()
-            cur.execute(
-                "UPDATE model_config SET telegram_id = %s, chat_id = %s WHERE is_active = 1",
-                (telegram_id.strip(), chat_id.strip()),
-            )
+            cur.execute("SHOW TABLES LIKE 'model_config'")
+            if not cur.fetchone():
+                cur.close()
+                conn.close()
+                return False, f"Table 'model_config' not found in {source_db}."
+            cur.execute("SHOW COLUMNS FROM model_config LIKE 'model_path'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE model_config ADD COLUMN model_path VARCHAR(255) NULL")
+            cur.execute("SHOW COLUMNS FROM model_config LIKE 'is_active'")
+            has_is_active = cur.fetchone() is not None
+            if has_is_active:
+                cur.execute("UPDATE model_config SET model_path = %s WHERE is_active = 1", (model_path.strip(),))
+            else:
+                cur.execute("UPDATE model_config SET model_path = %s", (model_path.strip(),))
             conn.commit()
             cur.close()
             conn.close()
-            return True, "Updated Telegram ID & Chat ID in model_config."
+            return True, f"Updated model_path in {source_db}.model_config."
         except Error as exc:
-            return False, f"Failed to update Telegram config: {exc.msg}"
+            return False, f"Failed to update model_path: {exc.msg}"
 
     def get_icon_path(self) -> str:
         """Read report_logo_path from talabira_fire_and_smoke_detection.model_config."""
@@ -754,10 +969,22 @@ class DatabaseManager:
                     cur.execute("SELECT id FROM cameras WHERE name = %s", (cname,))
                     cam_map[cname] = (cur.fetchone()["id"], curl)
 
+                src_cur.execute("SHOW TABLES LIKE 'detection'")
+                has_detection = src_cur.fetchone() is not None
+                if not has_detection:
+                    src_cur.execute("SHOW TABLES LIKE 'lprtable'")
+                    has_lpr = src_cur.fetchone() is not None
+                    if not has_lpr:
+                        src_cur.close()
+                        return 0
+                    det_table = "lprtable"
+                else:
+                    det_table = "detection"
+
                 cur.execute("SELECT last_id FROM sync_state WHERE source_name = %s", (source_db,))
                 row = cur.fetchone()
                 if row is None:
-                    src_cur.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM detection")
+                    src_cur.execute(f"SELECT COALESCE(MAX(id), 0) AS max_id FROM {det_table}")
                     max_id = int(src_cur.fetchone()["max_id"])
                     last_id = max(0, max_id - 10)
                     cur.execute(
@@ -767,16 +994,39 @@ class DatabaseManager:
                 else:
                     last_id = int(row["last_id"])
 
-                src_cur.execute(
-                    """
-                    SELECT id, camloc, camera, objectname, FullDateTime, snapshot, snap_path
-                    FROM detection
-                    WHERE id > %s
-                    ORDER BY id ASC
-                    LIMIT 50
-                    """,
-                    (last_id,),
-                )
+                if det_table == "lprtable":
+                    src_cur.execute(
+                        """
+                        SELECT
+                            id,
+                            COALESCE(name, '') AS camloc,
+                            camera,
+                            COALESCE(NULLIF(objectname, ''), NULLIF(vehicalType, ''), 'ANPR') AS objectname,
+                            FullDateTime,
+                            COALESCE(vehicalImg, imagedata) AS snapshot,
+                            NULL AS snap_path
+                        FROM lprtable
+                        WHERE id > %s
+                        ORDER BY id ASC
+                        LIMIT 50
+                        """,
+                        (last_id,),
+                    )
+                else:
+                    src_cur.execute("SHOW COLUMNS FROM detection LIKE 'snap_path'")
+                    has_snap_path = src_cur.fetchone() is not None
+                    snap_col = "snap_path" if has_snap_path else "NULL AS snap_path"
+
+                    src_cur.execute(
+                        f"""
+                        SELECT id, camloc, camera, objectname, FullDateTime, snapshot, {snap_col}
+                        FROM detection
+                        WHERE id > %s
+                        ORDER BY id ASC
+                        LIMIT 50
+                        """,
+                        (last_id,),
+                    )
                 new_rows = src_cur.fetchall()
 
                 for d in new_rows:
